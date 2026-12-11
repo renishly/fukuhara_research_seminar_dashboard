@@ -40,16 +40,34 @@
   {% elif tab == "skills" %}
   {# The Agent Skills market, in its own tab (UX/UI team). #}
   {% if viewer.is_member %}
-  {# The market, or Hoang Long's class skill map (loaded when first opened). #}
-  <div x-data="{ view: 'map' }" class="space-y-4">
-    <div class="join" role="tablist" aria-label="Agent skills view">
-      <button type="button" role="tab" class="btn btn-sm join-item" :class="{ 'btn-primary': view === 'map' }" @click="view = 'map'">Skill map</button>
-      <button type="button" role="tab" class="btn btn-sm join-item" :class="{ 'btn-primary': view === 'market' }" @click="view = 'market'">Market</button>
-    </div>
-    <div x-show="view === 'map'" id="skill-map" hx-get="/classes/{{ course.id }}/skill-map" hx-trigger="load">
-      <div class="flex justify-center py-6"><span class="loading loading-dots"></span></div>
-    </div>
-    <div x-show="view === 'market'" x-cloak>{% include "partials/skills_market.html" %}</div>
+  {# For now a "work in progress" cover comes first, every time the tab opens:
+     skill sharing and usage are moving to Redang Tokyo. Its X shows the old tab (the skill map and the market), which is
+     only built then (x-if), so nothing of it loads behind the cover. #}
+  <div x-data="{ cover: true }">
+    <section x-show="cover" class="wip-cover" aria-labelledby="wip-title">
+      <button type="button" class="btn btn-ghost btn-sm btn-square wip-close" @click="cover = false"
+              aria-label="Close this notice and show the old Agent skills tab" title="Show the old Agent skills tab">&#10005;</button>
+      <p class="wip-tag">Work in progress</p>
+      <h2 id="wip-title" class="wip-title">Agent skills are moving</h2>
+      <p class="wip-text">Skill sharing and usage are being connected to <strong>Redang Tokyo</strong>.
+        Until the move is done, head there to share and find skills.</p>
+      <a href="https://redang-tokyo.vercel.app/" target="_blank" rel="noopener noreferrer" class="btn btn-primary wip-link">
+        Go to Redang Tokyo <span aria-hidden="true">&#8599;</span></a>
+      <p class="wip-url">redang-tokyo.vercel.app</p>
+    </section>
+    <template x-if="!cover">
+      {# The old tab: the market, or Hoang Long's class skill map (loaded when first opened). #}
+      <div x-data="{ view: 'map' }" x-init="htmx.process($el)" class="space-y-4">
+        <div class="join" role="tablist" aria-label="Agent skills view">
+          <button type="button" role="tab" class="btn btn-sm join-item" :class="{ 'btn-primary': view === 'map' }" @click="view = 'map'">Skill map</button>
+          <button type="button" role="tab" class="btn btn-sm join-item" :class="{ 'btn-primary': view === 'market' }" @click="view = 'market'">Market</button>
+        </div>
+        <div x-show="view === 'map'" id="skill-map" hx-get="/classes/{{ course.id }}/skill-map" hx-trigger="load">
+          <div class="flex justify-center py-6"><span class="loading loading-dots"></span></div>
+        </div>
+        <div x-show="view === 'market'" x-cloak>{% include "partials/skills_market.html" %}</div>
+      </div>
+    </template>
   </div>
   {% else %}<p class="text-center text-base-content/70">Sign in as a member to see the agent skills.</p>{% endif %}
   {% else %}

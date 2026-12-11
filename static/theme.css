@@ -389,6 +389,71 @@ code.block {
   background: var(--sky);
 }
 
+/* --- The "work in progress" cover of the Agent skills tab (partials/tab.html) --- */
+
+/* A notice card like the site's other cards, with a band of soft blue
+   "under construction" stripes along its top. Its X (top right) shows the
+   old tab underneath. */
+.wip-cover {
+  position: relative;
+  max-width: 40rem;
+  margin: 1rem auto;
+  padding: 2.75rem 1.5rem 2rem;
+  text-align: center;
+  background: var(--card);
+  border: 1.5px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--ink);
+}
+.wip-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 12px;
+  border-bottom: 1.5px solid var(--ink);
+  background: repeating-linear-gradient(-45deg, rgb(90 176 255 / 0.45) 0 10px, transparent 10px 20px);
+}
+.wip-close {
+  position: absolute;
+  top: 1rem;
+  right: 0.4rem;
+}
+.wip-tag {
+  display: inline-block;
+  padding: 0.15rem 0.6rem;
+  border: 1.5px solid var(--ink);
+  background: rgb(90 176 255 / 0.25);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.wip-title {
+  margin-top: 1rem;
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.wip-text {
+  max-width: 32rem;
+  margin: 0.75rem auto 1.5rem;
+}
+.wip-url {
+  margin-top: 0.6rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: rgb(11 31 58 / 0.65);
+}
+@media (max-width: 480px) {
+  .wip-cover {
+    padding: 2.25rem 1rem 1.5rem;
+  }
+  .wip-title {
+    font-size: 1.4rem;
+  }
+}
+
 /* --- Drop zones (templates/partials/dropzone.html, static/ui.js) --------------- */
 
 /* A large dashed area for choosing files: drop them on it, or click it. It
