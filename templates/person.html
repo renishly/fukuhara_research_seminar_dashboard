@@ -97,7 +97,8 @@
   <div {{ sec("outputs", outputs) }}>
     {% set legend %}{% if kinds_used | length > 1 %}<span class="tkey">{% for kind in kinds_used %}<button type="button" data-type-btn="{{ kind }}" aria-pressed="false" title="Show only this type">{{ m.type_icon(kind, true) }}{{ OUTPUT_KINDS[kind] }}</button>{% endfor %}</span>{% endif %}{% endset %}
     {% call m.card("Outputs", legend) %}
-    {% if outputs %}<div data-feed>{{ m.feed(outputs) }}<button type="button" class="more" data-more hidden></button></div>
+    {% if outputs %}<div data-feed>{{ m.feed(listed) }}<button type="button" class="more" data-more hidden></button></div>
+    {% if listed | length < count %}<p class="mute mt-3">These are the newest {{ listed | length }}. <a class="link" href="?show=outputs&amp;older=true">List all {{ "{:,}".format(count) }}</a></p>{% endif %}
     {% else %}<p class="mute">No outputs yet.</p>{% endif %}
     {% endcall %}
   </div>

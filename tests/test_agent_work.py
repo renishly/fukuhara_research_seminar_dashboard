@@ -366,6 +366,16 @@ def test_old_and_new_keys_are_not_mixed_up(client, key, old_key, course):
     assert send(client, old_key, class_id=course).status_code == 401
 
 
+def test_a_long_list_shows_the_newest_first_and_all_on_request(client, taro, key, course, monkeypatch):
+    monkeypatch.setattr("routes.outputs.OUTPUTS_LISTED", 2)
+    for n in range(3):
+        send(client, key, title=f"Output number {n}", class_id=course)
+    page = page_of(taro, course, taro)
+    assert "Output number 2" in page and "Output number 0" not in page and "List all 3" in page and "Outputs 3" in page
+    page = taro.get(f"/classes/{course}/people/{taro.id}?show=outputs&older=true").text
+    assert "Output number 0" in page and "List all" not in page
+
+
 # --- Adding by hand -----------------------------------------------------------------
 
 

@@ -26,6 +26,7 @@ from web import BASE_DIR, clean_text, form_error, hx_redirect, render
 
 router = APIRouter()
 
+OUTPUTS_LISTED = 100  # the newest on a person's page; a link there lists them all
 LINK_KINDS = {"site": "Site", "artifact": "Artifact", "market": "Market profile", "repo": "Repo", "document": "Document"}
 LINK_ACCESS = {"public": "Public", "keio": "Keio login", "owner": "Owner only"}
 MAX_LINKS = 30  # per member and class
@@ -50,7 +51,7 @@ def visible_course(db: Session, viewer: Viewer, course_id: int) -> Course:
 
 
 @router.get("/classes/{course_id}/people/{user_id}")
-def person_page(request: Request, course_id: int, user_id: int, show: str = "all",
+def person_page(request: Request, course_id: int, user_id: int, show: str = "all", older: bool = False,
                 viewer: Viewer = Depends(require_member), db: Session = Depends(get_session)):
     course = visible_course(db, viewer, course_id)
     found = db.exec(select(User, Gen).join(Gen, Gen.id == User.gen_id, isouter=True)
@@ -68,12 +69,14 @@ def person_page(request: Request, course_id: int, user_id: int, show: str = "all
     if not (outputs or loaded or monitors or links) and not student_is_enrolled(db, person, course):
         raise not_found("Member not found")
     rows = forecasts.rows(db, loaded)
+    listed = outputs if older else outputs[:OUTPUTS_LISTED]
     composition = agentwork.composition(outputs, [forecast for forecast, _ in loaded])
     return render(
         request, db, viewer, "person.html", course=course, person=person, gen=gen, own=viewer.id == person.id,
-        can_add=viewer.id == person.id and student_is_enrolled(db, person, course), outputs=outputs, rows=rows,
+        can_add=viewer.id == person.id and student_is_enrolled(db, person, course), outputs=outputs, listed=listed,
+        rows=rows,
         monitors=monitors, links=links, composition=composition, weeks=forecasts.last_weeks(forecasts.MAX_WEEKS),
-        show=show if show in SHOWS else "all", kinds_used=[k for k in KINDS if any(o["kind"] == k for o in outputs)],
+        show=show if show in SHOWS else "all", kinds_used=[k for k in KINDS if any(o["kind"] == k for o in listed)],
         link_kinds=LINK_KINDS, link_access=LINK_ACCESS,
         jump_url=next((p["url"] for p in composition["agents"] if p["url"]), None),
         linked_agents=sum(bool(p["url"]) for p in composition["agents"]))
