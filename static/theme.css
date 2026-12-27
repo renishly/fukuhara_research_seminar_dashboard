@@ -666,6 +666,22 @@ header .pm { transition: background-color 0.25s; }
 .mon-fc > .mon-name { padding-right: 4.5rem; }
 .fc-label { position: absolute; top: 0; right: 0; background: var(--cobalt); color: #ffffff; font-size: 0.6875rem; font-weight: 700; padding: 0.15rem 0.45rem; }
 
+/* Arranging your own monitors: the cog beside the title shows each card's tools. */
+.titled { display: flex; align-items: center; gap: 0.6rem; }
+.mark[aria-pressed="true"] svg { stroke: var(--cobalt); }
+.mark[aria-pressed="true"] .ring { fill: var(--cobalt); }
+.mon-tools, .arranging .mons[data-shown] .mon-links, .mons[data-shown] [data-unhide], .mons[data-hidden] .mon-tools { display: none; }
+.arranging .mons[data-shown] .mon-tools { display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.2rem; }
+.arranging .mons[data-shown] .mon { border-style: dashed; cursor: grab; user-select: none; align-content: start; }
+.arranging .mon-fc .fc-label { position: static; justify-self: start; }
+.arranging .mons[data-shown] .mon.held { cursor: grabbing; opacity: 0.55; border-style: solid; border-color: var(--cobalt); box-shadow: 4px 4px 0 var(--cobalt); }
+.grip { flex: none; padding: 0.15rem; touch-action: none; }
+.grip svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; display: block; }
+.mons-off { margin-top: 1rem; border-top: 1px solid var(--rule); padding-top: 0.7rem; }
+.mons-off summary { font-size: 0.8125rem; font-weight: 700; cursor: pointer; }
+.mons-off > p { margin: 0.4rem 0 0.7rem; }
+.mons-off .mon { opacity: 0.75; }
+
 /* The list of outputs: date and time, a drawn type icon, the output, its type. */
 .feed > li { display: grid; grid-template-columns: 4.5rem 2.6rem minmax(0, 1fr) auto; gap: 0.2rem 1rem; align-items: center; padding: 0.85rem 0; border-top: 1px solid var(--rule); transition: opacity 0.22s ease, transform 0.22s ease, margin-bottom 0.22s ease; transform-origin: left top; }
 .feed > li:first-child { border-top: 0; }

@@ -312,6 +312,10 @@ class AgentMonitor(SQLModel, table=True):
     # The last number of each week: {"2026-W52": [1240.0, "JPY", when it was set]};
     # then, if the agent reported one, the price to compare with and its title.
     history: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    # Its member's own order (None: not placed yet, so after the placed ones),
+    # and whether they hid it: then only they see it, to unhide it.
+    position: int | None = None
+    hidden: bool = False
     updated_at: datetime = Field(default_factory=utc_now)
     created_at: datetime = Field(default_factory=utc_now)
 

@@ -40,6 +40,8 @@
 </ul>
 {%- endmacro %}
 
+{% macro cog() -%}<svg viewBox="0 0 24 24" aria-hidden="true"><path class="teeth" d="M12 1.500v21M1.500 12h21M4.600 4.600l14.800 14.800M4.600 19.400L19.400 4.600"/><circle class="ring" cx="12" cy="12" r="7.500"/><circle class="hole" cx="12" cy="12" r="3.200"/></svg>{%- endmacro %}
+
 {# --- Forecasts -------------------------------------------------------------- #}
 
 {% macro view(name) -%}{% if name %}<span class="view {{ view_key(name) }}">{{ name }}</span>{% endif %}{%- endmacro %}
@@ -124,6 +126,7 @@
 {# --- Frames ---------------------------------------------------------------------- #}
 
 {# {% call m.card("Title", side) %}...{% endcall %} #}
-{% macro card(title, side="") -%}
-<section class="card"><div class="card-body gap-3"><div class="head"><h2 class="card-title">{{ title }}</h2>{{ side }}</div>{{ caller() }}</div></section>
+{# `tool`: a button right beside the title. #}
+{% macro card(title, side="", tool="") -%}
+<section class="card"><div class="card-body gap-3"><div class="head">{% if tool %}<div class="titled"><h2 class="card-title">{{ title }}</h2>{{ tool }}</div>{% else %}<h2 class="card-title">{{ title }}</h2>{% endif %}{{ side }}</div>{{ caller() }}</div></section>
 {%- endmacro %}

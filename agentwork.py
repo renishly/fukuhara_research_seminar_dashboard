@@ -301,6 +301,18 @@ def delete_output(db: Session, output: AgentOutput) -> None:
     db.flush()
 
 
+def arrange_monitors(db: Session, owner_id: int, course_id: int, shown: list[int], hidden: list[int]) -> None:
+    """Save a member's order of their monitors, and which ones they hid. Ids that
+    aren't theirs are ignored; monitors not named (added meanwhile) stay as they are."""
+    places = {number: (index, False) for index, number in enumerate(shown)}
+    places |= {number: (len(shown) + index, True) for index, number in enumerate(hidden)}
+    for monitor in db.exec(select(AgentMonitor).where(AgentMonitor.owner_id == owner_id,
+                                                      AgentMonitor.course_id == course_id)).all():
+        if monitor.id in places:
+            monitor.position, monitor.hidden = places[monitor.id]
+            db.add(monitor)
+
+
 def delete_monitor(db: Session, monitor: AgentMonitor) -> None:
     file_id = monitor.file_id
     db.delete(monitor)

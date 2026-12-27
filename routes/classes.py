@@ -395,7 +395,8 @@ def outputs_tab(db: Session, viewer: Viewer, course: Course) -> dict:
     ).all():
         amounts.setdefault(owner_id, {})[kind] = count
     for owner_id, count in db.exec(select(AgentMonitor.owner_id, func.count(AgentMonitor.id))
-                                   .where(AgentMonitor.course_id == course.id).group_by(AgentMonitor.owner_id)).all():
+                                   .where(AgentMonitor.course_id == course.id, AgentMonitor.hidden.is_(False))
+                                   .group_by(AgentMonitor.owner_id)).all():
         amounts.setdefault(owner_id, {})["monitor"] = count
     if viewer.is_member:
         newest = select(AgentOutput.owner_id, func.max(AgentOutput.created_at).label("at")).where(

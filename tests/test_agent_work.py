@@ -376,6 +376,30 @@ def test_a_long_list_shows_the_newest_first_and_all_on_request(client, taro, key
     assert "Output number 0" in page and "List all" not in page
 
 
+def test_a_member_orders_and_hides_their_own_monitors(engine, client, taro, hanako, admin, key, course):
+    ids = [monitor(client, key, name, "1", class_id=course).json()["id"] for name in ("One", "Two", "Three")]
+    order = lambda page: re.findall(r'data-mon="(\d+)"', page.split("data-hidden")[0])  # noqa: E731
+    arrange = f"/classes/{course}/monitors/arrange"
+    assert taro.post(arrange, data={"shown": [ids[2], ids[0]], "hidden": [ids[1]]}).status_code == 204
+    own, others = page_of(taro, course, taro), page_of(hanako, course, taro)
+    assert order(own) == order(others) == [str(ids[2]), str(ids[0])]
+    assert "Two" in own.split("data-hidden")[1] and "data-arrange" in own and "Monitors 2" in own
+    for page in (others, page_of(admin, course, taro)):  # hidden from everyone else, without a trace
+        assert "Two" not in page and "data-arrange" not in page and "Hidden monitors" not in page and "Monitors 2" in page
+    monitor(client, key, "Two", "5", class_id=course)  # still updated, still hidden
+    monitor(client, key, "New", "6", class_id=course)  # a new one comes last
+    page = page_of(taro, course, taro)
+    assert len(order(page)) == 3 and order(page)[:2] == [str(ids[2]), str(ids[0])]
+    # Someone else's ids are ignored; the order of a class you can't see can't be sent.
+    for other in (hanako, admin):
+        other.post(arrange, data={"shown": ids[:1], "hidden": ids[1:]})
+        assert [m.hidden for m in every(engine, AgentMonitor)] == [False, True, False, False]
+        assert order(page_of(other, course, taro)) == order(page_of(taro, course, taro)) == order(page)
+    assert taro.post("/classes/999/monitors/arrange", data={"shown": ids}).status_code == 404
+    taro.post(arrange, data={"shown": ids})
+    assert "Two" in page_of(hanako, course, taro)
+
+
 # --- Adding by hand -----------------------------------------------------------------
 
 

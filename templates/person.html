@@ -13,7 +13,15 @@
 {% macro sec(key, all=false) -%}data-sec="{{ key }}"{{ " data-all" if all }}{{ " hidden" if not (show == key or (show == "all" and all)) }}{%- endmacro %}
 
 {% macro monitor_box(monitor, stored) %}
-<div class="mon{{ ' mon-fc' if monitor.is_forecast }}">
+<div class="mon{{ ' mon-fc' if monitor.is_forecast }}" data-mon="{{ monitor.id }}">
+  {% if own %}
+  <div class="mon-tools">
+    <span class="grip" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5v.01M15 5v.01M9 12v.01M15 12v.01M9 19v.01M15 19v.01"/></svg></span>
+    <button type="button" class="btn btn-xs" data-move="-1" aria-label="Move {{ monitor.name }} up">&#9650;</button>
+    <button type="button" class="btn btn-xs" data-move="1" aria-label="Move {{ monitor.name }} down">&#9660;</button>
+    <button type="button" class="btn btn-xs ml-auto" data-hide aria-label="Hide {{ monitor.name }}">Hide</button>
+  </div>
+  {% endif %}
   {% if monitor.is_forecast %}<span class="fc-label">Forecast</span>{% endif %}
   <span class="mute mon-name">{{ monitor.name }}</span>
   {% if stored %}<strong><a href="/files/{{ stored.id }}" class="link">{{ stored.filename }}</a></strong>
@@ -21,7 +29,8 @@
   <span class="mute" title="{{ monitor.updated_at | jst }}">Updated {{ monitor.updated_at | relative }}</span>
   {% if monitor.history %}<span class="mute">{{ monitor.history | length }} week{{ "s" if monitor.history | length > 1 }} of history{{ ", shown on the %s graph" % monitor.company if monitor.is_forecast and monitor.company }}</span>{% endif %}
   {% if own or viewer.is_admin %}
-  <span class="flex flex-wrap gap-3">
+  <span class="mon-links flex flex-wrap gap-3">
+    {% if own %}<button type="button" class="sublink font-bold" data-unhide aria-label="Unhide {{ monitor.name }}">Unhide</button>{% endif %}
     {% if own and monitor.is_forecast %}<button type="button" class="sublink" hx-post="/monitors/{{ monitor.id }}/unmark" hx-target="#toasts" hx-swap="beforeend">Not my forecast</button>
     {% elif own and not stored %}<button type="button" class="sublink" hx-get="/monitors/{{ monitor.id }}/mark" hx-target="#modal">Mark as my forecast</button>{% endif %}
     <button type="button" class="sublink" hx-post="/monitors/{{ monitor.id }}/delete" hx-target="#toasts" hx-swap="beforeend" hx-confirm="Delete the monitor &quot;{{ monitor.name }}&quot;?">Delete</button>
@@ -39,7 +48,7 @@
     <li><i style="background:{{ s.colour }}"></i><span><span class="agn">
       {%- if s.url %}<a class="link" href="{{ s.url }}" target="_blank" rel="noopener noreferrer"><strong>{{ s.label }}</strong></a>{% else %}<strong>{{ s.label }}</strong>{% endif %}
       <button type="button" class="mark" hx-get="/agents/{{ s.agent.id }}/about" hx-target="#modal" data-tip="{{ 'Settings' if own else 'About this agent here' }}" aria-label="{{ 'Settings for' if own else 'About' }} {{ s.label }}">
-        {%- if own %}<svg viewBox="0 0 24 24" aria-hidden="true"><path class="teeth" d="M12 1.500v21M1.500 12h21M4.600 4.600l14.800 14.800M4.600 19.400L19.400 4.600"/><circle class="ring" cx="12" cy="12" r="7.500"/><circle class="hole" cx="12" cy="12" r="3.200"/></svg>
+        {%- if own %}{{ m.cog() }}
         {%- else %}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 3.500h17v17h-17zM12 11v5.500M12 7v1.500"/></svg>{% endif %}</button></span>
       {% if s.url %}<a class="sublink" href="{{ s.url }}" target="_blank" rel="noopener noreferrer">Redang page &#8599;</a>
       {% elif own %}<button type="button" class="sublink" hx-get="/agents/{{ s.agent.id }}/about" hx-target="#modal">+ Add Redang link</button>
@@ -87,10 +96,26 @@
   {% else %}<div {{ sec("forecast") }}>{% call m.card("Forecast") %}<p class="mute">No forecast in the last {{ weeks | length }} weeks.</p>{% endcall %}</div>
   {% endfor %}
 
+  {# Your own can be arranged (static/ui.js, part 9). Hidden ones are only here
+     for their member, and only on the Monitors tab. #}
   <div {{ sec("monitors", monitors) }}>
-    {% call m.card("Monitors", '<span class="mute">Always the newest value</span>' | safe if monitors else "") %}
-    {% if monitors %}<div class="mons">{% for monitor, stored in monitors %}{{ monitor_box(monitor, stored) }}{% endfor %}</div>
-    {% else %}<p class="mute">No monitors yet.</p>{% endif %}
+    {% set arrange %}{% if own and (monitors or hidden_monitors) %}<button type="button" class="mark" data-arrange aria-pressed="false" data-tip="Arrange or hide monitors" aria-label="Arrange or hide monitors">{{ m.cog() }}</button>{% endif %}{% endset %}
+    {% set side %}{% if monitors or hidden_monitors %}<span class="mute" data-mon-note aria-live="polite">Always the newest value</span>{% endif %}{% endset %}
+    {% call m.card("Monitors", side, arrange) %}
+    <div data-mons="/classes/{{ course.id }}/monitors/arrange">
+      <div class="mons" data-shown>{% for monitor, stored in monitors %}{{ monitor_box(monitor, stored) }}{% endfor %}</div>
+      <p class="mute" data-none {{ "hidden" if monitors }}>{{ "All your monitors are hidden." if hidden_monitors else "No monitors yet." }}</p>
+      <button type="button" class="more mt-3" data-more-mons hidden></button>
+      {% if own %}
+      <div {{ sec("monitors") }}>
+        <details class="mons-off" {{ "hidden" if not hidden_monitors }}>
+          <summary>Hidden monitors (<span data-off-count>{{ hidden_monitors | length }}</span>)</summary>
+          <p class="mute">Only you can see these. They keep updating.</p>
+          <div class="mons" data-hidden>{% for monitor, stored in hidden_monitors %}{{ monitor_box(monitor, stored) }}{% endfor %}</div>
+        </details>
+      </div>
+      {% endif %}
+    </div>
     {% endcall %}
   </div>
 

@@ -86,6 +86,13 @@ MONITORS = [
     ("aoi", "Debate team", "Open questions", "3", (7, 6, 4), None),
     ("aoi", "Earnings reader", "Sample Foods fair value", "1,240 JPY", (1060, 1095, 1080, 1130, 1175, 1160, 1205), "Sample Foods"),
     ("aoi", "Earnings reader", "Sample Foods cautious case", "980 JPY", (1010, 1005, 990, 1000, 970, 985), None),
+    ("aoi", "Debate team", "Bull points", "9", (6, 8), None),
+    ("aoi", "Debate team", "Bear points", "7", (5, 6), None),
+    ("aoi", "Earnings reader", "Gross margin used", "31.4%", (30.9, 31.2), None),
+    ("aoi", "Earnings reader", "Sales growth used", "4.2%", (3.8, 4.0), None),
+    ("aoi", "Earnings reader", "Next earnings date", "Early February", (), None),
+    ("aoi", "Debate team", "Biggest risk", "Wheat prices rising faster than Sample Foods can pass on.", (), None),
+    ("aoi", "Earnings reader", "Discount rate", "7.1%", (7.4, 7.2), None),
     ("ken", "Rent scout", "Vacancy rate, central Tokyo", "2.6%", (3.1, 3.0, 2.9, 2.7), None),
     ("ken", "Rent scout", "Discount to market", "-18%", (-9, -12, -15, -17), None),
     ("ken", "Rent scout", "Sample Realty forecast", "1,205 JPY", (1340, 1325, 1300, 1290, 1255, 1240, 1220), "Sample Realty"),
@@ -182,6 +189,8 @@ def add_class(db: Session, admin: User, people: dict[str, User], now: datetime) 
     unlisted_forecast(db, agent("ken", "Rent scout"), weeks, sent_at)
     for key, name, monitor, value, before, company in MONITORS:
         kept = agentwork.set_monitor(db, agent(key, name), monitor, value, forecast=bool(company), company=company)
+        if not before:  # words, not a number: no history
+            continue
         unit, first = forecasts.read_amount(value)[1], len(weeks) - 1 - len(before)
         kept.history = {weeks[first + n]: [float(number), unit, sent_at(first + n).isoformat()]
                         for n, number in enumerate(before)} | kept.history

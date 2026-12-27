@@ -64,18 +64,21 @@ def person_page(request: Request, course_id: int, user_id: int, show: str = "all
     loaded = forecasts.load(db, course.id, person.id)
     monitors = db.exec(select(AgentMonitor, StoredFile).join(StoredFile, StoredFile.id == AgentMonitor.file_id, isouter=True)
                        .where(*mine(AgentMonitor))
-                       .order_by(AgentMonitor.is_forecast.desc(), AgentMonitor.updated_at.desc())).all()
+                       .order_by(AgentMonitor.position.is_(None), AgentMonitor.position, AgentMonitor.is_forecast.desc(),
+                                 AgentMonitor.updated_at.desc())).all()
     links = db.exec(select(DashboardLink).where(*mine(DashboardLink)).order_by(DashboardLink.created_at)).all()
     if not (outputs or loaded or monitors or links) and not student_is_enrolled(db, person, course):
         raise not_found("Member not found")
     rows = forecasts.rows(db, loaded)
+    own = viewer.id == person.id
     listed = outputs if older else outputs[:OUTPUTS_LISTED]
     composition = agentwork.composition(outputs, [forecast for forecast, _ in loaded])
     return render(
-        request, db, viewer, "person.html", course=course, person=person, gen=gen, own=viewer.id == person.id,
-        can_add=viewer.id == person.id and student_is_enrolled(db, person, course), outputs=outputs, listed=listed,
+        request, db, viewer, "person.html", course=course, person=person, gen=gen, own=own,
+        can_add=own and student_is_enrolled(db, person, course), outputs=outputs, listed=listed,
         rows=rows,
-        monitors=monitors, links=links, composition=composition, weeks=forecasts.last_weeks(forecasts.MAX_WEEKS),
+        monitors=[pair for pair in monitors if not pair[0].hidden],
+        hidden_monitors=[pair for pair in monitors if pair[0].hidden and own], links=links, composition=composition, weeks=forecasts.last_weeks(forecasts.MAX_WEEKS),
         show=show if show in SHOWS else "all", kinds_used=[k for k in KINDS if any(o["kind"] == k for o in listed)],
         link_kinds=LINK_KINDS, link_access=LINK_ACCESS,
         jump_url=next((p["url"] for p in composition["agents"] if p["url"]), None),
@@ -260,6 +263,15 @@ def remove_monitor(monitor_id: int, viewer: Viewer = Depends(checked_member), db
     agentwork.delete_monitor(db, monitor)
     db.commit()
     return hx_redirect(back)
+
+
+@router.post("/classes/{course_id}/monitors/arrange", status_code=204)
+def arrange_monitors(course_id: int, shown: list[int] = Form([]), hidden: list[int] = Form([]),
+                     viewer: Viewer = Depends(checked_member), db: Session = Depends(get_session)) -> None:
+    """The order of your own monitors, and the ones you hid (static/ui.js sends all of them each time)."""
+    course = visible_course(db, viewer, course_id)
+    agentwork.arrange_monitors(db, viewer.id, course.id, shown, hidden)
+    db.commit()
 
 
 def own_monitor(db: Session, viewer: Viewer, monitor_id: int) -> AgentMonitor:

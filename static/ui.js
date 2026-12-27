@@ -8,6 +8,7 @@
 //   6. The Redang callout.
 //   7. Opening pages: cards swipe, and what's shown while waiting.
 //   8. Signing in.
+//   9. Monitors: folding a long list, and arranging your own.
 // If anything here fails, links, forms and scrolling still work as usual.
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -485,6 +486,7 @@ function swipe(direction, change) {
 // Everything a page needs once it's on the screen.
 function settle(main, animate) {
   all("[data-feed]", main).forEach((feed) => showFeed(feed.closest(".card"), "", false));
+  all("[data-mons]", main).forEach((box) => foldMonitors(box, false));
   meetYou(main, animate);
   callout(main);
   centreTimeline();
@@ -592,7 +594,7 @@ const opening = (() => {
   // refresh when you come back to the tab instead.
   async function refresh() {
     const main = document.querySelector("main");
-    const busy = () => current || document.querySelector("#modal > *, main iframe, main form [required]:focus")
+    const busy = () => current || document.querySelector("#modal > *, main .arranging, main iframe, main form [required]:focus")
       || main !== document.querySelector("main");
     if (!main || !("refresh" in main.dataset) || busy()) return;
     try {
@@ -603,9 +605,12 @@ const opening = (() => {
       const type = main.querySelector("[data-feed]")?.dataset;
       all("[data-keep]", main).forEach((part) => page.getElementById(part.id)?.replaceWith(part)); // the timeline, as it was moved
       const left = document.getElementById("timeline-frame")?.scrollLeft;
+      const unfolded = Boolean(main.querySelector("[data-mons]")?.dataset.open), offOpen = Boolean(main.querySelector(".mons-off")?.open);
       put(text, page, 0, false);
       const fresh = document.querySelector("main");
       all("[data-feed]", fresh).forEach((feed) => showFeed(feed.closest(".card"), type?.type || "", Boolean(type?.open)));
+      all("[data-mons]", fresh).forEach((box) => foldMonitors(box, unfolded));
+      all(".mons-off", fresh).forEach((part) => { part.open = offOpen; });
       meetYou(fresh, false);
       callout(fresh);
       if (left !== undefined) document.getElementById("timeline-frame").scrollLeft = left;
@@ -692,3 +697,166 @@ document.addEventListener("submit", async (event) => {
     clearTimeout(giveUp);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 9. Monitors ([data-mons], person.html). A long list is folded. On your own
+// page, the cog lets you drag the cards, move them with their arrows and hide
+// them; every change is saved at once.
+// ---------------------------------------------------------------------------
+const MONITOR_LIMIT = 8;
+function foldMonitors(box, open) {
+  const cards = [...box.querySelector("[data-shown]").children], more = box.querySelector("[data-more-mons]");
+  const arranging = Boolean(box.closest(".arranging")), folds = cards.length > MONITOR_LIMIT;
+  box.dataset.open = open ? "1" : "";
+  cards.forEach((card, index) => { card.hidden = folds && !open && !arranging && index >= MONITOR_LIMIT; });
+  more.hidden = !folds || arranging;
+  more.setAttribute("aria-expanded", String(open));
+  const arrow = document.createElement("span");
+  arrow.setAttribute("aria-hidden", "true");
+  arrow.textContent = open ? "\u25b2" : "\u25bc";
+  more.replaceChildren(open ? "Show fewer " : `Show ${cards.length - MONITOR_LIMIT} more `, arrow);
+}
+
+(() => {
+  const HELP = "Drag, or use the arrows";
+  const say = (box, text) => { box.closest(".card").querySelector("[data-mon-note]").textContent = text; };
+  const ids = (box, part) => all(`[data-${part}] > [data-mon]`, box).map((card) => card.dataset.mon);
+
+  // One request at a time, always with the newest state, so the last change wins.
+  let saving = false, waiting = null;
+  async function save(box) {
+    if (saving) { waiting = box; return; }
+    saving = true;
+    const body = new URLSearchParams();
+    ["shown", "hidden"].forEach((part) => ids(box, part).forEach((id) => body.append(part, id)));
+    let ok = false;
+    try {
+      const token = JSON.parse(document.body.getAttribute("hx-headers"));
+      ok = (await fetch(box.dataset.mons, { method: "POST", body, headers: token, keepalive: true })).ok;
+    } catch (error) {} // offline: said below
+    saving = false;
+    if (waiting) { const next = waiting; waiting = null; return save(next); }
+    say(box, ok ? "Saved" : "Not saved. Check your connection, then try again or reload the page.");
+  }
+
+  // Do a change to the list, and let the cards glide to their new places.
+  function glide(box, change) {
+    const cards = all("[data-shown] > .mon", box), before = new Map(cards.map((card) => [card, card.getBoundingClientRect()]));
+    change();
+    if (calm.matches) return;
+    cards.forEach((card) => {
+      if (!card.isConnected || card.classList.contains("held")) return;
+      const from = before.get(card), to = card.getBoundingClientRect();
+      if (from.left !== to.left || from.top !== to.top) {
+        card.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: "none" }],
+          { duration: 160, easing: "ease-out" });
+      }
+    });
+  }
+
+  // After hiding or unhiding: the numbers on the tabs, the empty note, the hidden part.
+  function recount(box, by) {
+    const shown = ids(box, "shown").length, off = ids(box, "hidden").length;
+    all('[data-show="monitors"],[data-show="all"]').forEach((tab) => {
+      tab.textContent = tab.textContent.replace(/\d+$/, (n) => Number(n) + by);
+    });
+    const none = box.querySelector("[data-none]");
+    none.hidden = shown > 0;
+    none.textContent = "All your monitors are hidden.";
+    box.querySelector("[data-off-count]").textContent = off;
+    box.querySelector(".mons-off").hidden = !off;
+    const section = box.closest("[data-sec]");
+    if (shown) section.dataset.all = ""; else delete section.dataset.all;
+    foldMonitors(box, Boolean(box.dataset.open));
+    save(box);
+  }
+
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-arrange],[data-more-mons],[data-move],[data-hide],[data-unhide]");
+    if (!button) return;
+    const box = button.closest(".card").querySelector("[data-mons]"), list = box.querySelector("[data-shown]");
+    const card = button.closest("[data-mon]");
+    if ("arrange" in button.dataset) {
+      const on = box.closest(".card").classList.toggle("arranging");
+      button.setAttribute("aria-pressed", String(on));
+      foldMonitors(box, Boolean(box.dataset.open));
+      say(box, on ? HELP : "Always the newest value");
+    } else if ("moreMons" in button.dataset) {
+      foldMonitors(box, !box.dataset.open);
+    } else if ("move" in button.dataset) {
+      const up = button.dataset.move === "-1", other = up ? card.previousElementSibling : card.nextElementSibling;
+      if (!other) return;
+      glide(box, () => (up ? other.before(card) : other.after(card)));
+      button.focus({ preventScroll: true });
+      card.scrollIntoView({ block: "nearest" });
+      save(box);
+    } else if ("hide" in button.dataset) {
+      const next = (card.nextElementSibling || card.previousElementSibling)?.querySelector("[data-hide]");
+      glide(box, () => box.querySelector("[data-hidden]").append(card));
+      card.hidden = false;
+      recount(box, -1);
+      (next || box.closest(".card").querySelector("[data-arrange]")).focus({ preventScroll: true });
+    } else {
+      list.append(card);
+      recount(box, 1);
+      if (card.hidden) foldMonitors(box, true); // show where it went
+      box.closest(".card").querySelector("[data-arrange]").focus({ preventScroll: true });
+    }
+  });
+
+  // Dragging: a mouse can take a card anywhere, a finger by its grip (so the
+  // page still scrolls). The card moves into the place it's held over.
+  let held = null; // {card, box, id, x, y, order, over, rest}
+  function follow() {
+    if (!held) return;
+    const edge = 70;
+    if (held.y < edge) scrollBy(0, -12); else if (held.y > innerHeight - edge) scrollBy(0, 12);
+    settleIn();
+    requestAnimationFrame(follow);
+  }
+  function settleIn() {
+    const { card, box } = held;
+    const over = document.elementFromPoint(held.x, held.y)?.closest(".mon");
+    if (over !== held.over && performance.now() > held.rest) {
+      held.over = over;
+      if (over && over !== card && over.parentElement === card.parentElement) {
+        const later = card.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING;
+        glide(box, () => (later ? over.after(card) : over.before(card)));
+        held.rest = performance.now() + 180; // until the others are in place
+      }
+    }
+  }
+  function drop(cancelled) {
+    if (!held) return;
+    if (!cancelled) { // where it was let go counts, even right after another move
+      all("[data-shown] > .mon", held.box).forEach((one) => one.getAnimations().forEach((move) => move.finish()));
+      held.rest = 0;
+      settleIn();
+    }
+    const { card, box, order } = held, list = card.parentElement;
+    card.classList.remove("held");
+    held = null;
+    if (cancelled) order.forEach((one) => list.append(one));
+    else if (order.some((one, index) => one !== list.children[index])) save(box);
+  }
+  document.addEventListener("pointerdown", (event) => {
+    const card = event.target.closest?.(".arranging [data-shown] > .mon");
+    if (!card || event.button || event.target.closest("button")) return;
+    if (event.pointerType !== "mouse" && !event.target.closest(".grip")) return;
+    event.preventDefault();
+    held = { card, box: card.closest("[data-mons]"), id: event.pointerId, x: event.clientX, y: event.clientY,
+      order: [...card.parentElement.children], over: card, rest: 0 };
+    card.classList.add("held");
+    requestAnimationFrame(follow);
+  });
+  document.addEventListener("pointermove", (event) => {
+    if (held && event.pointerId === held.id) { held.x = event.clientX; held.y = event.clientY; }
+  });
+  document.addEventListener("pointerup", (event) => { if (held?.id === event.pointerId) drop(false); });
+  document.addEventListener("pointercancel", (event) => { if (held?.id === event.pointerId) drop(true); });
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") drop(true); });
+  // A file's link in a card isn't dragged or opened while arranging.
+  ["dragstart", "click"].forEach((kind) => document.addEventListener(kind, (event) => {
+    if (event.target.closest?.(".arranging [data-shown] > .mon a")) { event.preventDefault(); event.stopPropagation(); }
+  }, true));
+})();
