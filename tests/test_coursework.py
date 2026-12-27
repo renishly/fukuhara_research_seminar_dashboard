@@ -1,5 +1,6 @@
 """Assignments, exams, submissions, the history pages, and file storage."""
 
+import re
 import html
 import os
 from datetime import datetime, timedelta, timezone
@@ -73,7 +74,7 @@ def test_only_admins_post_edit_and_delete_tasks(engine, admin, taro, guest, cour
     assert post_task(guest, course).status_code == 403
     assert taro.get(f"/classes/{course}/assignments/new").status_code == 403
     response = post_task(admin, course)
-    assert response.headers["HX-Redirect"] == f"/classes/{course}?tab=assignments"
+    assert response.headers["HX-Redirect"] == f"/classes/{course}?tab=coursework"
     task = task_id(engine, "Essay 1")
     edit = {"title": "Essay 1 (revised)", "due_at": due_in(48), "mode": "text", "content_text": "New"}
     assert taro.post(f"/tasks/{task}/edit", data=edit).status_code == 403
@@ -121,23 +122,18 @@ def test_due_indicator():
     assert due_status(now - timedelta(minutes=1), now) == "past"
 
 
-def test_bar_shows_the_latest_task_with_its_indicator(admin, taro, course):
-    assert "No assignments yet" in taro.get(f"/classes/{course}", params={"tab": "assignments"}).text
-    post_task(admin, course, title="Old one", hours=-5)
-    bar = taro.get(f"/classes/{course}/bar/assignments").text
-    assert "Old one" in bar and "Past due" in bar
-    post_task(admin, course, title="New one", hours=10)
-    bar = taro.get(f"/classes/{course}/bar/assignments").text
-    assert "New one" in bar and "Due soon" in bar and "JST" in bar
-    assert "Add assignment" in admin.get(f"/classes/{course}/bar/assignments").text
-    assert "Add assignment" not in bar
+def test_guests_and_empty_classes_get_a_plain_list(admin, taro, guest, course):
+    assert "Nothing posted yet" in taro.get(f"/classes/{course}?tab=coursework").text
+    post_task(admin, course, title="Old one", hours=-5, guest_visible=True)
+    page = guest.get(f"/classes/{course}?tab=coursework").text
+    assert "Old one" in page and "Everyone" not in page and "Yamada" not in page
 
 
-def test_polling_answers_204_when_nothing_changed(taro, course):
-    first = taro.get(f"/classes/{course}/window/assignments")
-    seen = first.text.split('name="seen" value="')[1].split('"')[0]
-    again = taro.get(f"/classes/{course}/window/assignments", params={"seen": seen})
-    assert again.status_code == 204
+def test_nothing_on_the_pages_asks_again_by_itself(admin, taro, course):
+    post_task(admin, course)
+    for url in ("/classes", f"/classes/{course}", f"/classes/{course}?tab=outputs", f"/classes/{course}?tab=forecasts",
+                f"/classes/{course}/people/{taro.id}", "/chat"):
+        assert "every " not in "".join(re.findall(r'hx-trigger="[^"]*"', taro.get(url).text)), url
 
 
 # --- Submissions ----------------------------------------------------------------------------
@@ -150,8 +146,8 @@ def test_enrolled_student_submits_and_it_appears_everywhere(engine, admin, taro,
     assert response.headers["HX-Redirect"] == f"/classes/{course}/assignments/students/{taro.id}"
     history = admin.get(f"/classes/{course}/assignments").text
     assert "My essay" in history and "essay.txt" in history and "Yamada Taro" in history
-    cell = admin.get(f"/classes/{course}/window/assignments").text
-    assert "My essay" in cell and "JST" in cell
+    table = admin.get(f"/classes/{course}?tab=coursework").text
+    assert "Yamada Taro" in table and "On time" in table
     own = taro.get(f"/classes/{course}/assignments/students/{taro.id}").text
     assert "Create new submission" in own and "Edit" in own and "You" in taro.get(f"/classes/{course}").text
 
@@ -628,30 +624,34 @@ def test_overview_marks_on_time_late_missing_and_not_due(engine, admin, taro, ma
     past, upcoming = task_id(engine, "Past one"), task_id(engine, "Next one")
     submit(taro, course, title="Late essay", task=past)  # after the deadline: late
     submit(taro, course, title="Early essay", task=upcoming)  # before it: on time
-    tab = hanako.get(f"/classes/{course}", params={"tab": "assignments"}).text
-    assert "Submission overview" in tab  # every member sees everyone (as chosen)
-    assert "1 on time" in tab and "1 late" in tab and "1 missing" in tab  # Hanako missed "Past one"
-    assert 'class="sub-flagged"' in tab
-    assert "Submission overview" not in guest.get(f"/classes/{course}", params={"tab": "assignments"}).text
+    tab = hanako.get(f"/classes/{course}?tab=coursework").text
+    table = tab[tab.index("Everyone&#39;s coursework"):]
+    row = lambda name: table[table.index(name):].split("</tr>")[0]  # noqa: E731
+    assert "Late" in row("Yamada Taro") and "On time" in row("Yamada Taro")  # everyone sees everyone (as chosen)
+    assert "Missing" in row("Sato Hanako") and "Not due" in row("Sato Hanako")
+    assert "Everyone&#39;s coursework" not in guest.get(f"/classes/{course}?tab=coursework").text
 
 
-def test_todo_lists_my_tasks_by_deadline_with_submit_here(engine, admin, taro, course):
+def test_todo_lists_my_tasks_by_deadline_with_submit_here(engine, admin, taro, create_class):
+    from web import today_jst
+    course = create_class(enrolled_gens=[9], end=(12, today_jst().year + 1))  # still running: also on the home page
     post_task(admin, course, title="Missed it", hours=-5)
     post_task(admin, course, title="Tomorrow", hours=24)
     post_task(admin, course, title="Next month", hours=24 * 30)
     post_task(admin, course, title="Handed in", hours=24 * 5)
     submit(taro, course, title="Mine", task=task_id(engine, "Handed in"))
-    tab = taro.get(f"/classes/{course}", params={"tab": "assignments"}).text
-    todo = tab[tab.index('id="todo-title"'):tab.index("Submission overview")]
-    assert todo.index("Overdue (1)") < todo.index("Missed it") < todo.index("Due soon (1)") < todo.index("Tomorrow")
-    assert todo.index("Upcoming (1)") < todo.index("Next month") < todo.index("Done (1)") < todo.index("Handed in")
+    for page in (taro.get(f"/classes/{course}?tab=coursework").text, taro.get("/classes").text):
+        todo = page[page.index("todo-row"):]
+        assert (todo.index("Missed it") < todo.index("Tomorrow") < todo.index("Next month")
+                < todo.index("Done (1)") < todo.index("Handed in"))
+        assert "todo-row-overdue" in todo and "todo-row-soon" in todo
     form = taro.get(f"/classes/{course}/assignments/submissions/new", params={"task": task_id(engine, "Tomorrow")}).text
     assert f'value="{task_id(engine, "Tomorrow")}" selected' in form  # "Submit here" picks it already
-    assert 'id="todo-title"' not in admin.get(f"/classes/{course}", params={"tab": "assignments"}).text
+    assert "todo-row" not in admin.get(f"/classes/{course}?tab=coursework").text
 
 
-def test_exams_get_the_same_overview_and_to_do(engine, admin, taro, course):
-    post_task(admin, course, kinds="exams", title="Midterm quiz on valuation methods and peer multiples", hours=-5)
-    tab = taro.get(f"/classes/{course}", params={"tab": "exams"}).text
-    assert "Submission overview" in tab and "1 missing" in tab and "Overdue (1)" in tab
-    assert '<span data-marquee class="marquee w-36"><span>Midterm quiz' in tab  # long titles slide
+def test_exams_and_assignments_share_a_page_and_can_be_told_apart(admin, taro, course):
+    post_task(admin, course, kinds="exams", title="Midterm quiz", hours=-5)
+    post_task(admin, course, title="Essay", hours=5)
+    tab = taro.get(f"/classes/{course}?tab=coursework").text
+    assert 'data-kind="exam"' in tab and 'data-kind="assignment"' in tab and "Missing" in tab

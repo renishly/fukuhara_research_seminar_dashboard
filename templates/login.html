@@ -15,14 +15,13 @@
   </h1>
 
   <section class="card">
-    <form method="post" action="/login" class="card-body gap-3">
+    {# ui.js sends this itself, to say what is happening; without scripts it posts as usual. #}
+    <form method="post" action="/login" class="card-body gap-3" data-signin>
       <h2 class="card-title">Sign in</h2>
       {% if signed_out %}
       <div role="status" class="alert alert-soft text-sm">You're signed out on this device.</div>
       {% endif %}
-      {% if error %}
-      <div role="alert" class="alert alert-error alert-soft text-sm">{{ error }}</div>
-      {% endif %}
+      <div id="login-msg" aria-live="polite">{% if error %}<div role="alert" class="ld-note">{{ error }}</div>{% endif %}</div>
       <input type="hidden" name="next" value="{{ next }}">
       <fieldset class="fieldset">
         <legend class="fieldset-legend">Login ID</legend>

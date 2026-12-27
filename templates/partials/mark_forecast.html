@@ -1,0 +1,17 @@
+{% extends "partials/modal.html" %}
+{# "Mark as my forecast": which company, and what will happen. #}
+{% block body %}
+<form hx-post="/monitors/{{ monitor.id }}/mark" hx-target="closest .modal" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" x-data='{ of: {{ of | tojson }} }'>
+  <h3 class="text-lg font-bold">Mark as my forecast</h3>
+  <p class="mute mt-1 mb-4 break-words">{{ monitor.name }}: <strong>{{ monitor.value }}</strong></p>
+  {% if error %}<div role="alert" class="alert alert-error alert-soft mb-4 text-sm">{{ error }}</div>{% endif %}
+  <div class="fields">{% include "partials/forecast_of.html" %}</div>
+  <ul class="mute list-disc pl-4 mt-4 space-y-1">
+    <li>{% if saved | length > 1 %}The graph will show this monitor's own history: weeks {{ saved | join(", ") }}.{% else %}The graph will show this monitor's own history. It has one week saved so far, so it starts with one point.{% endif %}</li>
+    <li>Each new value of the monitor is added to the graph.</li>
+    <li>Forecasts your agents sent for that company stay saved, and show again if you unmark this.</li>
+    {% if before %}<li>Only one monitor can be marked, so <strong>{{ before }}</strong> is unmarked. It keeps its history.</li>{% endif %}
+  </ul>
+  <div class="modal-action"><button type="button" class="btn btn-sm btn-ghost" @click="$el.closest('.modal').remove()">Cancel</button><button type="submit" class="btn btn-sm btn-primary">Mark it</button></div>
+</form>
+{% endblock %}

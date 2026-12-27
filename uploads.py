@@ -19,14 +19,12 @@ from fastapi.responses import StreamingResponse
 from sqlmodel import Session, func, select
 
 import storage
-from db import InboxFile, StoredFile
+from db import StoredFile
 from web import human_size, templates
 
 MB = 1024 * 1024
 COURSEWORK_FILE_LIMIT = 50 * MB  # assignment, exam and submission files
-AGENT_FILE_LIMIT = 5 * MB  # agent output files and monitor PDFs
-INBOX_FILE_LIMIT = 50 * MB  # one Inbox file
-INBOX_TOTAL_LIMIT = 200 * MB  # all waiting Inbox files together, on every agent
+AGENT_FILE_LIMIT = 5 * MB  # files of agents' outputs and monitors
 STORAGE_TOTAL_LIMIT = 900 * MB  # Supabase's free plan has 1 GB; keep some room
 MAX_FILES_PER_ITEM = 20  # files on one assignment, exam or submission
 
@@ -79,28 +77,6 @@ def preview_kind(stored: StoredFile | None) -> str | None:
         return "text"
     return None
 
-
-# Google Drive / Docs links that can be shown with Google's own preview.
-DRIVE_PATTERNS = [
-    (re.compile(r"^https://drive\.google\.com/file/d/([\w-]+)"), "https://drive.google.com/file/d/{}/preview"),
-    (re.compile(r"^https://drive\.google\.com/open\?id=([\w-]+)"), "https://drive.google.com/file/d/{}/preview"),
-    (re.compile(r"^https://docs\.google\.com/(document|spreadsheets|presentation)/d/([\w-]+)"), None),
-]
-
-
-def drive_preview_url(url: str | None) -> str | None:
-    """Google's embeddable preview of a Drive or Docs link, or None for any other link.
-    (It shows only what the viewer's own Google account may open.)"""
-    for pattern, template in DRIVE_PATTERNS:
-        match = pattern.match((url or "").strip())
-        if match:
-            if template is None:
-                return f"https://docs.google.com/{match.group(1)}/d/{match.group(2)}/preview"
-            return template.format(match.group(1))
-    return None
-
-
-templates.env.globals["drive_preview_url"] = drive_preview_url
 
 DRIVE_FOLDER = re.compile(r"^https://drive\.google\.com/(?:drive/(?:u/\d+/)?folders/|open\?id=)([\w-]{10,})")
 
@@ -177,19 +153,10 @@ def total_stored(db: Session) -> int:
     return db.exec(select(func.coalesce(func.sum(StoredFile.size), 0))).one()
 
 
-def inbox_waiting_total(db: Session) -> int:
-    statement = select(func.coalesce(func.sum(StoredFile.size), 0)).join(
-        InboxFile, InboxFile.file_id == StoredFile.id
-    )
-    return db.exec(statement).one()
-
-
-def save_upload(db: Session, upload: UploadFile, limit: int, uploaded_by: int | None,
-                extra_total: tuple[int, int] | None = None) -> StoredFile:
+def save_upload(db: Session, upload: UploadFile, limit: int, uploaded_by: int | None) -> StoredFile:
     """Check an upload against the limits, store it, and add its StoredFile row.
 
-    limit:       the largest file allowed, in bytes.
-    extra_total: (bytes already used, cap) for an extra limit, e.g. the Inbox.
+    limit: the largest file allowed, in bytes.
     The caller commits. Raises UploadRefused (with nothing stored).
     """
     name = Path(upload.filename or "file").name[:200] or "file"
@@ -200,11 +167,6 @@ def save_upload(db: Session, upload: UploadFile, limit: int, uploaded_by: int | 
         raise UploadRefused(
             "The site's file storage is nearly full, so new uploads are switched off. "
             "Please ask an admin to make room."
-        )
-    if extra_total is not None and extra_total[0] + size > extra_total[1]:
-        raise UploadRefused(
-            f"The Inbox is full: waiting files can take up to {human_size(extra_total[1])} in all. "
-            "Wait for agents to take theirs, or remove some."
         )
     content_type = (upload.content_type or "application/octet-stream")[:100]
     try:
@@ -224,6 +186,8 @@ def save_uploads(db: Session, uploads: list[UploadFile], limit: int, uploaded_by
     If one is refused, the ones already stored are removed from storage again
     (the caller rolls back their rows) and UploadRefused is raised.
     """
+    if not uploads:
+        return []
     total = sum(upload_size(upload) for upload in uploads)
     if total_stored(db) + total > STORAGE_TOTAL_LIMIT:
         raise UploadRefused(

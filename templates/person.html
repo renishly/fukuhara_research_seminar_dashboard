@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% import "partials/macros.html" as m with context %}
+{% block title %}{{ person.full_name }} · {{ course_name(course) }}{% endblock %}
+{% block order %}13{% endblock %}
+{# One member's page in a class: what their agents produced.
+   Every part names the tabs it belongs to: data-sec is its tab, data-all also
+   shows it on All. Linked dashboards and Composition come after the cards on
+   every tab. A new tab goes into `sections`; Composition stays the last one. #}
+{% set count = outputs | length %}
+{% set anything = count or rows or monitors %}
+{% set sections = [("all", "All", count + rows | length + monitors | length), ("forecast", "Forecast", rows | length),
+                   ("monitors", "Monitors", monitors | length), ("outputs", "Outputs", count), ("composition", "Composition", none)] %}
+{% macro sec(key, all=false) -%}data-sec="{{ key }}"{{ " data-all" if all }}{{ " hidden" if not (show == key or (show == "all" and all)) }}{%- endmacro %}
+
+{% macro monitor_box(monitor, stored) %}
+<div class="mon{{ ' mon-fc' if monitor.is_forecast }}">
+  {% if monitor.is_forecast %}<span class="fc-label">Forecast</span>{% endif %}
+  <span class="mute mon-name">{{ monitor.name }}</span>
+  {% if stored %}<strong><a href="/files/{{ stored.id }}" class="link">{{ stored.filename }}</a></strong>
+  {% else %}<strong class="{{ 'big' if monitor.value | length <= 28 else 'long' }}">{{ monitor.value }}</strong>{% endif %}
+  <span class="mute" title="{{ monitor.updated_at | jst }}">Updated {{ monitor.updated_at | relative }}</span>
+  {% if monitor.history %}<span class="mute">{{ monitor.history | length }} week{{ "s" if monitor.history | length > 1 }} of history{{ ", shown on the %s graph" % monitor.company if monitor.is_forecast and monitor.company }}</span>{% endif %}
+  {% if own or viewer.is_admin %}
+  <span class="flex flex-wrap gap-3">
+    {% if own and monitor.is_forecast %}<button type="button" class="sublink" hx-post="/monitors/{{ monitor.id }}/unmark" hx-target="#toasts" hx-swap="beforeend">Not my forecast</button>
+    {% elif own and not stored %}<button type="button" class="sublink" hx-get="/monitors/{{ monitor.id }}/mark" hx-target="#modal">Mark as my forecast</button>{% endif %}
+    <button type="button" class="sublink" hx-post="/monitors/{{ monitor.id }}/delete" hx-target="#toasts" hx-swap="beforeend" hx-confirm="Delete the monitor &quot;{{ monitor.name }}&quot;?">Delete</button>
+  </span>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro pies() %}
+<div class="pies">
+  <section><h3 class="sub">Which agent submitted what</h3>
+    {% if composition.agents %}
+    {% call(slices) m.pie_chart(composition.agents, "outputs") %}
+    {% for s in slices %}
+    <li><i style="background:{{ s.colour }}"></i><span><span class="agn">
+      {%- if s.url %}<a class="link" href="{{ s.url }}" target="_blank" rel="noopener noreferrer"><strong>{{ s.label }}</strong></a>{% else %}<strong>{{ s.label }}</strong>{% endif %}
+      <button type="button" class="mark" hx-get="/agents/{{ s.agent.id }}/about" hx-target="#modal" data-tip="{{ 'Settings' if own else 'About this agent here' }}" aria-label="{{ 'Settings for' if own else 'About' }} {{ s.label }}">
+        {%- if own %}<svg viewBox="0 0 24 24" aria-hidden="true"><path class="teeth" d="M12 1.500v21M1.500 12h21M4.600 4.600l14.800 14.800M4.600 19.400L19.400 4.600"/><circle class="ring" cx="12" cy="12" r="7.500"/><circle class="hole" cx="12" cy="12" r="3.200"/></svg>
+        {%- else %}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 3.500h17v17h-17zM12 11v5.500M12 7v1.500"/></svg>{% endif %}</button></span>
+      {% if s.url %}<a class="sublink" href="{{ s.url }}" target="_blank" rel="noopener noreferrer">Redang page &#8599;</a>
+      {% elif own %}<button type="button" class="sublink" hx-get="/agents/{{ s.agent.id }}/about" hx-target="#modal">+ Add Redang link</button>
+      {% else %}<span class="mute text-xs">No Redang link</span>{% endif %}<br><span class="mute">{{ s.kinds }}</span></span>
+      <span class="num">{{ s.count }} <span class="mute">{{ "%.0f" % s.share }}%</span></span></li>
+    {% endfor %}
+    {% endcall %}
+    {% else %}<p class="mute">No outputs yet.</p>{% endif %}
+  </section>
+  <section><h3 class="sub">Where {{ 'your' if own else 'their' }} data came from</h3>{{ m.data_pie(composition.data) }}</section>
+</div>
+{% endmacro %}
+
+{% block content %}
+<main class="wrap" data-refresh>
+  <header>
+    <p class="mb-3"><a class="btn btn-sm" href="/classes/{{ course.id }}?tab=outputs">&larr; All people</a></p>
+    <div class="head">
+      <div class="who">{{ m.mark(big=true) }}<div>
+        <h1 class="page-title text-3xl font-bold break-words" {% if own %}data-me aria-label="You"{% endif %}>{{ person.full_name }}</h1>
+        <p class="mute">{% if own %}{{ person.full_name }} &middot; {% endif %}{% if gen %}{{ gen_label(gen) }} &middot; {% endif %}<a class="link" href="/classes/{{ course.id }}?tab=outputs">{{ course_name(course) }}</a> &middot; {{ "What your AI agents produced" if own else "What their AI agents produced" }}</p>
+      </div></div>
+      {% if can_add %}<button type="button" class="btn btn-primary btn-sm" data-add hx-get="/classes/{{ course.id }}/agent-outputs/new" hx-target="#modal">+ Add agent output</button>{% endif %}
+    </div>
+  </header>
+
+  <nav class="flex flex-wrap gap-2" aria-label="Parts of this page" data-stay>
+    {% for key, label, n in sections %}
+    <a class="btn btn-sm {{ 'btn-primary' if show == key }}" {% if show == key %}aria-current="page"{% endif %} data-show="{{ key }}" href="?show={{ key }}">{{ label }}{{ " %d" % n if n is not none }}</a>
+    {% endfor %}
+  </nav>
+
+  {% if not anything %}<p class="mute" {{ sec("all") }}>{{ "Your agents haven't" if own else person.full_name ~ "'s agents haven't" }} sent anything in this class.</p>{% endif %}
+
+  {% for row in rows %}
+  <div {{ sec("forecast", true) }}>
+    {% set open_link %}<a class="link text-sm" href="{{ forecast_url(row.latest) }}">Open the forecast</a>{% endset %}
+    {% call m.card("Forecast: " ~ row.latest.company, open_link) %}
+    {% if row.latest.monitor_id %}<p class="mute mb-2">History of the monitor <strong>{{ row.latest.monitor_name }}</strong></p>{% endif %}
+    {{ m.keys(m.price_from(row), row) }}
+    {{ m.solo_graph(row, weeks | length) }}
+    <div {{ sec("forecast") }}><h3 class="sub">What the forecast is based on</h3>{{ m.data_pie(data_parts(row.latest.data_points)) }}</div>
+    {% endcall %}
+  </div>
+  {% else %}<div {{ sec("forecast") }}>{% call m.card("Forecast") %}<p class="mute">No forecast in the last {{ weeks | length }} weeks.</p>{% endcall %}</div>
+  {% endfor %}
+
+  <div {{ sec("monitors", monitors) }}>
+    {% call m.card("Monitors", '<span class="mute">Always the newest value</span>' | safe if monitors else "") %}
+    {% if monitors %}<div class="mons">{% for monitor, stored in monitors %}{{ monitor_box(monitor, stored) }}{% endfor %}</div>
+    {% else %}<p class="mute">No monitors yet.</p>{% endif %}
+    {% endcall %}
+  </div>
+
+  <div {{ sec("outputs", outputs) }}>
+    {% set legend %}{% if kinds_used | length > 1 %}<span class="tkey">{% for kind in kinds_used %}<button type="button" data-type-btn="{{ kind }}" aria-pressed="false" title="Show only this type">{{ m.type_icon(kind, true) }}{{ OUTPUT_KINDS[kind] }}</button>{% endfor %}</span>{% endif %}{% endset %}
+    {% call m.card("Outputs", legend) %}
+    {% if outputs %}<div data-feed>{{ m.feed(outputs) }}<button type="button" class="more" data-more hidden></button></div>
+    {% else %}<p class="mute">No outputs yet.</p>{% endif %}
+    {% endcall %}
+  </div>
+
+  <div {{ sec("composition") }}>{% call m.card("Composition") %}{{ pies() }}{% endcall %}</div>
+
+  {% if links or can_add %}
+  <aside class="plain quiet">
+    <h2 class="section-title font-semibold">Linked dashboards</h2>
+    {% if links %}
+    <ul class="rows">
+      {% for link in links %}
+      <li><span class="link-kind">{{ link_kinds.get(link.kind, link.kind) }}</span>
+        <div class="min-w-0"><a class="link font-semibold break-words" href="{{ link.url }}" target="_blank" rel="noopener noreferrer nofollow">{{ link.label }}</a><div class="mute truncate">{{ link.url }}</div></div>
+        <span class="flex items-center gap-3"><span class="link-access link-access-{{ link.access }}">{{ link_access.get(link.access, link.access) }}</span>
+          {% if own %}<button type="button" class="sublink" hx-post="/links/{{ link.id }}/delete" hx-target="#toasts" hx-swap="beforeend" hx-confirm="Delete the link &quot;{{ link.label }}&quot;?">Delete</button>{% endif %}</span></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if can_add %}
+    <div x-data="{ open: false }" class="mt-3">
+      <button type="button" class="btn btn-xs" x-show="!open" @click="open = true">+ Add link</button>
+      <form x-show="open" x-cloak class="fields" hx-post="/classes/{{ course.id }}/links" hx-target="#link-error">
+        <label>Address<input type="url" name="url" required maxlength="2000" placeholder="https://..." class="input input-sm w-full"></label>
+        <label>Name<input name="label" maxlength="120" class="input input-sm w-full"></label>
+        <label>What it is<select name="kind" class="select select-sm w-full">{% for key, label in link_kinds.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+        <label>Who can open it<select name="access" class="select select-sm w-full">{% for key, label in link_access.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+        <div class="full flex flex-wrap items-center gap-2"><button type="submit" class="btn btn-sm btn-primary">Add</button><button type="button" class="btn btn-sm btn-ghost" @click="open = false">Cancel</button><span id="link-error" aria-live="polite"></span></div>
+      </form>
+    </div>
+    {% endif %}
+  </aside>
+  {% endif %}
+
+  {% if anything %}
+  <section class="plain comp-w{{ ' has-jump' if linked_agents }}" data-not="composition" {{ 'hidden' if show == "composition" }}>
+    {% if linked_agents %}
+    {% set whose = "your" if own else "their" %}
+    {# One linked agent: straight to its page. Several: light up the slices that open one. #}
+    {% if linked_agents == 1 %}<a class="jump" href="{{ jump_url }}" target="_blank" rel="noopener noreferrer" aria-label="Jump to {{ whose }} Redang from here! Opens in a new tab">
+    {% else %}<button type="button" class="jump" data-light aria-label="Jump to {{ whose }} Redang from here! Shows which slices open a Redang page">{% endif %}
+      <span class="jump-box" aria-hidden="true"><span class="jump-logo"><img src="{{ static_url('redang.png') }}" alt="" width="64" height="64"></span><span class="jump-text">Jump to {{ whose }} <mark>Redang</mark> from here!</span><span class="jump-out">&#8599;</span></span>
+      <svg class="zig" viewBox="0 0 150 110" aria-hidden="true"><g class="zd"><path d="M146 0V30H100L114 56H58L72 82H27L-34 131"/><path d="M-4 136L-38 134L-32 101"/></g><g class="zm"><path d="M24 0V26H64L50 50H104L90 74V108"/><path d="M66 88L90 112L114 88"/></g></svg>
+    {{ "</a>" | safe if linked_agents == 1 else "</button>" | safe }}
+    <span class="jump-spot" aria-hidden="true"></span>
+    {% endif %}
+    <div class="quiet"><h2 class="section-title font-semibold">Composition</h2>{{ pies() }}</div>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

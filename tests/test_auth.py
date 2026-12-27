@@ -134,14 +134,22 @@ def test_login_needs_no_key_and_uses_the_login_id(client, session, make_person):
     assert page.status_code == 200 and "Yamada Taro" in page.text
 
 
-def test_home_opens_the_last_class_visited(make_person, create_class):
+def test_home_is_the_timeline_with_my_to_do_and_this_weeks_agent_outputs(make_person, create_class):
     taro = make_person("student", "taro", gen=9)
-    first, second = create_class(enrolled_gens=[9]), create_class(enrolled_gens=[9])
-    taro.get(f"/classes/{first}")
-    taro.get(f"/classes/{second}")
-    assert taro.get("/", follow_redirects=False).headers["location"] == f"/classes/{second}"
-    taro.get(f"/classes/{first}")
-    assert taro.get("/", follow_redirects=False).headers["location"] == f"/classes/{first}"
+    course = create_class(enrolled_gens=[9])
+    taro.get(f"/classes/{course}")
+    assert taro.get("/", follow_redirects=False).headers["location"] == "/classes"
+    page = taro.get("/classes").text
+    assert "My to do" in page and "New from agents this week" in page
+
+
+def test_the_sign_in_form_gets_its_answer_without_leaving_the_page(client, make_person):
+    make_person("student", "taro")
+    accept = {"Accept": "application/json"}
+    wrong = client.post("/login", data={"login_id": "taro", "password": "nope-nope-nope"}, headers=accept)
+    assert wrong.status_code == 401 and wrong.headers["content-type"].startswith("application/json")
+    right = client.post("/login", data={"login_id": "taro", "password": PASSWORD}, headers=accept, follow_redirects=False)
+    assert right.status_code == 200 and SESSION_COOKIE in right.cookies
 
 
 def test_login_failure_never_says_which_part_was_wrong(client, make_person):

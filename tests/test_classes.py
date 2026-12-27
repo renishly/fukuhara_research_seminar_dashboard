@@ -112,12 +112,10 @@ def test_class_page_shows_info_tabs_and_enrolment_summary(engine, admin, make_pe
     course = create_class(enrolled_gens=[9, 10], enrolled_users=[extra.id])
     page = admin.get(f"/classes/{course}").text
     assert "Gen 9, Gen 10 + 1 student" in page
-    for tab in ("Assignments", "Exams", "Agents"):
+    for tab in ("Coursework", "Agent outputs", "Forecasts"):
         assert tab in page
     assert "Edit" in page and "Delete" in page
     assert admin.get(f"/classes/{course}?tab=exams").status_code == 200
-    fragment = admin.get(f"/classes/{course}/tab/agents").text
-    assert 'id="tab-area"' in fragment and "<html" not in fragment
     student_view = extra.get(f"/classes/{course}").text
     assert "Delete permanently" not in student_view
 
@@ -233,7 +231,8 @@ def test_html_in_class_text_is_escaped(admin, create_class):
 
 
 def tab_buttons(page: str) -> list[str]:
-    return re.findall(r'hx-get="/classes/\d+/tab/(\w+)"', page)
+    row = page[page.index('<nav class="tabs-row"'):]
+    return re.findall(r'\?tab=(\w+)"', row[:row.index("</nav>")])
 
 
 def test_classes_have_the_tabs_ticked_at_creation(make_person, create_class):
@@ -241,9 +240,9 @@ def test_classes_have_the_tabs_ticked_at_creation(make_person, create_class):
     all_three = create_class(title="All", enrolled_gens=[9])
     no_exams = create_class(title="No exams", enrolled_gens=[9], has_exams=False)
     only_assignments = create_class(title="Only assignments", enrolled_gens=[9], has_exams=False, has_agents=False)
-    assert tab_buttons(student.get(f"/classes/{all_three}").text) == ["assignments", "exams", "agents", "skills", "forecasts"]
-    assert tab_buttons(student.get(f"/classes/{no_exams}").text) == ["assignments", "agents", "skills", "forecasts"]
-    assert tab_buttons(student.get(f"/classes/{only_assignments}").text) == ["assignments"]
+    assert tab_buttons(student.get(f"/classes/{all_three}").text) == ["coursework", "outputs", "forecasts"]
+    assert tab_buttons(student.get(f"/classes/{no_exams}").text) == ["coursework", "outputs", "forecasts"]
+    assert tab_buttons(student.get(f"/classes/{only_assignments}").text) == ["coursework"]
 
 
 def test_switched_off_tabs_and_their_pages_are_not_found(make_person, create_class):
@@ -251,38 +250,39 @@ def test_switched_off_tabs_and_their_pages_are_not_found(make_person, create_cla
 
     student = make_person("student", "taro", gen=9)
     course = create_class(enrolled_gens=[9], has_exams=False, has_agents=False)
-    for url in (f"/classes/{course}/exams", f"/classes/{course}/window/exams", f"/classes/{course}/bar/exams",
-                f"/classes/{course}/exams/students/{student.id}", f"/classes/{course}/exams/submissions/new",
-                f"/classes/{course}/window/agents", f"/classes/{course}/agents/{student.id}"):
+    for url in (f"/classes/{course}/exams", f"/classes/{course}/exams/students/{student.id}",
+                f"/classes/{course}/exams/submissions/new", f"/classes/{course}/people/{student.id}",
+                f"/classes/{course}/agent-outputs/new"):
         assert student.get(url).status_code == 404, url
-    assert "Assignments" in student.get(f"/classes/{course}?tab=exams").text  # falls back to Assignments
+    assert 'data-kind="exam"' not in student.get(f"/classes/{course}?tab=exams").text  # an old address: Coursework
     assert submit(student, course, "exams").status_code == 404
-    assert student.post(f"/classes/{course}/agents", data={"name": "bot"}).status_code == 404
+    assert student.post(f"/classes/{course}/agent-outputs", data={"agent": "bot"}).status_code == 404
     assert submit(student, course).status_code == 200  # assignments always work
 
 
 def test_switching_a_tab_off_hides_its_data_and_on_brings_it_back(engine, admin, client, make_person, create_class,
-                                                                 create_agent):
+                                                                 upload_key):
     from test_coursework import post_task, submit
-    from test_agents import api
+    from conftest import send
 
     student = make_person("student", "taro", gen=9)
     course = create_class(title="Flexible", enrolled_gens=[9])
     post_task(admin, course, "exams", title="Midterm", file=("exam.pdf", b"%PDF-1.4 exam", "application/pdf"))
     submit(student, course, "exams", title="My exam answers")
-    agent = create_agent(student, course, "helper")
+    key = upload_key(student)
+    output = send(client, key, class_id=course).json()["id"]
     with Session(engine) as db:
         exam_file = db.exec(select(StoredFile).where(StoredFile.filename == "exam.pdf")).one().id
     admin.post(f"/classes/{course}/edit", data=class_form(engine, title="Flexible", enrolled_gens=[9],
                                                           has_exams=False, has_agents=False))
-    assert tab_buttons(student.get(f"/classes/{course}").text) == ["assignments"]
+    assert tab_buttons(student.get(f"/classes/{course}").text) == ["coursework"]
     assert student.get(f"/files/{exam_file}").status_code == 404
-    assert student.get(f"/agents/{agent}").status_code == 404
-    assert client.post("/api/state", json={}, headers=api("helper")).status_code == 200  # the agent itself still runs
+    assert student.get(f"/agent-outputs/{output}").status_code == 404
+    assert send(client, key, class_id=course).status_code == 404
     admin.post(f"/classes/{course}/edit", data=class_form(engine, title="Flexible", enrolled_gens=[9]))
     assert "My exam answers" in student.get(f"/classes/{course}/exams/students/{student.id}").text  # all back
     assert student.get(f"/files/{exam_file}").status_code == 200
-    assert student.get(f"/agents/{agent}").status_code == 200
+    assert student.get(f"/agent-outputs/{output}").status_code == 200
 
 
 def test_the_class_form_has_the_tabs_ticked_by_default(admin):
@@ -291,7 +291,7 @@ def test_the_class_form_has_the_tabs_ticked_by_default(admin):
     assert 'name="has_agents" value="true" class="checkbox checkbox-sm" checked' in form
 
 
-def test_existing_classes_get_all_three_tabs(engine):
+def test_existing_classes_get_all_the_tabs(engine):
     # Classes created before the switches existed get the column's default: on.
     with engine.begin() as connection:
         connection.exec_driver_sql('ALTER TABLE "course" RENAME TO "course_new"')
@@ -319,33 +319,20 @@ def test_hidden_exam_submissions_dont_mark_the_class_as_new(engine, admin, make_
     assert 'class="tl-new"' in admin.get("/classes").text  # and counts again once Exams is back
 
 
-def test_a_class_opens_on_agents_if_it_has_that_tab(admin, create_class):
-    with_agents, without = create_class(), create_class(has_agents=False)
-    page = admin.get(f"/classes/{with_agents}").text
-    agents_tab = page[page.index(f'href="/classes/{with_agents}?tab=agents"'):]
-    assert agents_tab.index('aria-selected="true"') < agents_tab.index("Agents</a>")
-    assert "No assignments yet" in admin.get(f"/classes/{without}").text
-
-
-def test_my_dashboard_link_sits_above_the_agents_tab(admin, make_person, create_class, create_agent):
-    taro, hanako = make_person("student", "taro", gen=9), make_person("student", "hanako", gen=9)
-    course = create_class(enrolled_gens=[9])
-    create_agent(taro, course, "helper")
-    page = taro.get(f"/classes/{course}").text
-    assert f'href="/classes/{course}/agents/{taro.id}" class="my-dashboard' in page  # above the Agents tab
-    assert page.index("my-dashboard") < page.index(f'?tab=agents" aria-selected')
-    assert 'aria-label="My agents"' not in page
-    assert "my-dashboard" in taro.get(f"/classes/{course}/tab/exams").text  # still there after switching tabs
-    assert "my-dashboard" not in admin.get(f"/classes/{course}").text  # only students in the class have one
-
-    assert 'aria-label="Breadcrumb"' in page
-
-
-def test_students_are_stacked_gen_sections_not_a_draggable_window(admin, create_class):
+def test_old_tab_addresses_still_open(admin, create_class):
     course = create_class()
-    for tab in ("assignments", "agents"):
-        page = admin.get(f"/classes/{course}", params={"tab": tab}).text
-        assert "data-plane" not in page and "Re-centre" not in page
+    for old, now in (("assignments", "coursework"), ("exams", "coursework"), ("agents", "outputs")):
+        page = admin.get(f"/classes/{course}?tab={old}").text
+        chosen = page[page.index('aria-current="page" href="/classes/'):]
+        assert chosen.split('"')[3] == f"/classes/{course}?tab={now}", old
+
+
+def test_my_page_button_is_for_students_in_the_class(admin, make_person, create_class):
+    taro, outsider = make_person("student", "taro", gen=9), make_person("student", "outsider", gen=3)
+    course = create_class(enrolled_gens=[9])
+    assert f'href="/classes/{course}/people/{taro.id}"' in taro.get(f"/classes/{course}").text
+    assert "My page" not in outsider.get(f"/classes/{course}").text
+    assert "My page" not in admin.get(f"/classes/{course}").text
 
 
 def test_documents_tab_shows_the_class_drive_folder_to_members(engine, admin, guest, make_person, create_class):

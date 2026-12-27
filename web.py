@@ -9,6 +9,7 @@ Windows).
 import hashlib
 import html
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Request
@@ -18,7 +19,7 @@ from sqlmodel import Session
 
 from db import as_utc, utc_now
 from names import NameMask
-from permissions import course_name, gen_label, timespan_label
+from permissions import TAB_NAMES, course_name, gen_label, timespan_label
 from security import Viewer
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -38,6 +39,19 @@ def jst(moment: datetime | None, seconds: bool = False) -> str:
     if moment is None:
         return ""
     return to_jst(moment).strftime("%Y-%m-%d %H:%M:%S JST" if seconds else "%Y-%m-%d %H:%M JST")
+
+
+def short_day(moment: datetime | None) -> str:
+    """e.g. "25 Dec" (with the year if it isn't this one)."""
+    if moment is None:
+        return ""
+    day = to_jst(moment)
+    return f"{day.day} {day:%b}" + ("" if day.year == today_jst().year else f" {day.year}")
+
+
+def short_time(moment: datetime | None) -> str:
+    """e.g. "09:10"."""
+    return f"{to_jst(moment):%H:%M}" if moment else ""
 
 
 def today_jst() -> date:
@@ -123,11 +137,11 @@ def human_size(size: int | None) -> str:
 
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 templates.env.filters["jst"] = jst
+templates.env.filters["day"] = short_day
+templates.env.filters["clock"] = short_time
 templates.env.filters["relative"] = relative_time
 templates.env.filters["human_size"] = human_size
 # A percentage for tables, e.g. "12.5%"; tiny but not-zero shares read "<0.1%".
-# A short, stable key for a name, safe to use in an HTML id (e.g. a pin button's).
-templates.env.filters["pin_key"] = lambda name: hashlib.sha1(str(name).encode("utf-8")).hexdigest()[:12]
 templates.env.filters["percent"] = lambda share: "<0.1%" if 0 < share < 0.1 else f"{share:.1f}%"
 templates.env.globals["course_name"] = course_name
 templates.env.globals["timespan_label"] = timespan_label
@@ -136,15 +150,22 @@ templates.env.globals["due_status"] = due_status
 templates.env.globals["is_late"] = is_late
 
 
+@lru_cache
+def _fingerprint(path: Path, changed: int) -> str:
+    """Worked out once per version of the file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+
+
 def static_url(name: str) -> str:
     """A static file's address plus a fingerprint of its contents, e.g.
     /static/theme.css?v=3f2a9c01de. Browsers fetch it again whenever it
     changes (instead of using an old copy they kept), but never otherwise."""
-    digest = hashlib.sha256((BASE_DIR / "static" / name).read_bytes()).hexdigest()[:10]
-    return f"/static/{name}?v={digest}"
+    path = BASE_DIR / "static" / name
+    return f"/static/{name}?v={_fingerprint(path, path.stat().st_mtime_ns)}"
 
 
 templates.env.globals["static_url"] = static_url
+templates.env.globals["TAB_NAMES"] = TAB_NAMES
 
 
 def page_context(db: Session, viewer: Viewer | None) -> dict:
@@ -157,7 +178,9 @@ def page_context(db: Session, viewer: Viewer | None) -> dict:
     if viewer is None:
         return {"viewer": None, "mask": lambda text: "" if text is None else str(text), "who": lambda u: ""}
     names = NameMask(db, viewer)
-    return {"viewer": viewer, "mask": names.text, "who": names.name, "csrf": viewer.csrf_token}
+    return {"viewer": viewer, "mask": names.text, "who": names.name, "csrf": viewer.csrf_token,
+            # Names this sign-in without giving anything away, for "once per sign-in" things (ui.js).
+            "login_mark": hashlib.sha256((viewer.csrf_token or "").encode()).hexdigest()[:12]}
 
 
 def render(
@@ -182,20 +205,6 @@ def render_text(db: Session, viewer: Viewer, template: str, **context) -> str:
 # ---------------------------------------------------------------------------
 # Replies
 # ---------------------------------------------------------------------------
-
-
-def poll_reply(content: str, seen: str | None, seen_id: str) -> Response:
-    """The reply to a section that refreshes itself every few seconds.
-
-    If the section's content is exactly what the page already shows, answer
-    "204 No Content": HTMX then leaves the page alone, so nothing is redrawn.
-    Otherwise send the new content plus a hidden field holding its
-    fingerprint, which the page sends back as `seen` next time.
-    """
-    fingerprint = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-    if seen == fingerprint:
-        return Response(status_code=204)
-    return HTMLResponse(content + f'<input type="hidden" id="{seen_id}" name="seen" value="{fingerprint}">')
 
 
 def alert_html(kind: str, text: str) -> str:

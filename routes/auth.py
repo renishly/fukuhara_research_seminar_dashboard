@@ -3,11 +3,10 @@
 import re
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlmodel import Session, select
 
-from db import ClassVisit, Course, Gen, User, get_session, utc_now
-from permissions import can_view_course
+from db import Gen, User, get_session, utc_now
 from names import MAX_OTHER_NAMES, assign_guest_number, split_other_names
 from security import (
     MIN_PASSWORD_LENGTH,
@@ -94,25 +93,8 @@ def signed_in_response(request: Request, db: Session, user: User | None, next_pa
 
 @router.get("/")
 def home(request: Request, db: Session = Depends(get_session)):
-    """Signed in: the class this member opened last (if they still may see it),
-    else the classes calendar. Not signed in: the login page."""
-    viewer = find_viewer(request, db)
-    if viewer is None:
-        return RedirectResponse("/login", status_code=303)
-    return RedirectResponse(last_class_url(db, viewer) or "/classes", status_code=303)
-
-
-def last_class_url(db: Session, viewer) -> str | None:
-    """The address of the class this member visited most recently, or None."""
-    if not viewer.is_member:
-        return None
-    visits = db.exec(select(ClassVisit).where(ClassVisit.user_id == viewer.id)
-                     .order_by(ClassVisit.seen_at.desc()).limit(5)).all()
-    for visit in visits:
-        course = db.get(Course, visit.course_id)
-        if course is not None and can_view_course(db, viewer, course):
-            return f"/classes/{course.id}"
-    return None
+    """Signed in: Home (the classes timeline). Not signed in: the login page."""
+    return RedirectResponse("/classes" if find_viewer(request, db) else "/login", status_code=303)
 
 
 @router.get("/login")
@@ -132,7 +114,11 @@ def login(
     db: Session = Depends(get_session),
 ):
     """Check the Login ID and password, then sign this device in for 7 days."""
+    script = "application/json" in request.headers.get("accept", "")  # the sign-in button's script (static/ui.js)
+
     def failed(message: str, status_code: int):
+        if script:
+            return JSONResponse({"error": message}, status_code=status_code)
         return render(request, db, None, "login.html", status_code=status_code,
                       next=safe_next(next), signed_out=False, login_id=login_id, error=message)
 
@@ -144,7 +130,12 @@ def login(
     if user is None or not password_matches(password, user.password_hash):
         record_failure(request)
         return failed(LOGIN_FAILED, 401)
-    return signed_in_response(request, db, user, next)
+    response = signed_in_response(request, db, user, next)
+    if script:  # the same cookie, but the script opens the page itself
+        reply = JSONResponse({"next": response.headers["location"]})
+        reply.headers["set-cookie"] = response.headers["set-cookie"]
+        return reply
+    return response
 
 
 @router.post("/guest")

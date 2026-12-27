@@ -1,0 +1,31 @@
+{# The Agent outputs tab: "Whose agents?" Only what AI agents produced. Members
+   open a person's page; guests see the amounts only. #}
+{% set words = {"report": ("report", "reports"), "weekly": ("weekly result", "weekly results"), "debate": ("debate", "debates"), "monitor": ("monitor", "monitors")} %}
+{% macro cell(p) %}
+  {% set mine = amounts.get(p.id, {}) %}
+  <span class="who">{{ m.mark(big=true, me=viewer.id == p.id) }}<strong class="min-w-0 break-words">{{ who(p) }}</strong></span>
+  {% if viewer.id == p.id %}<span class="badge badge-secondary badge-xs absolute top-2 right-2">You</span>{% endif %}
+  {% if mine %}<span class="counts">{% for key, (one, many) in words.items() if mine.get(key) %}<span><strong>{{ mine[key] }}</strong> {{ one if mine[key] == 1 else many }}</span>{% endfor %}</span>{% endif %}
+  {% if latest.get(p.id) %}<span class="mute latest line-clamp-2">Latest, {{ latest[p.id][1] | day }}: {{ latest[p.id][0] }}</span>
+  {% elif not mine %}<span class="mute">No agent outputs yet</span>{% endif %}
+{% endmacro %}
+<div class="head">
+  <div><h2 class="section-title font-semibold">Whose agents?</h2>
+    <p class="mute">{{ "Choose a person to see what their AI agents produced." if viewer.is_member else "How much each student's AI agents produced. Members can open them." }} Work done by hand is in <a class="link" href="/classes/{{ course.id }}?tab=coursework">Coursework</a>.</p></div>
+  {% if can_submit %}<a class="btn btn-primary btn-sm" href="/classes/{{ course.id }}/people/{{ viewer.id }}?add=output">+ Add agent output</a>{% endif %}
+</div>
+{% if groups %}
+<div class="sw-sections">
+  {% for group in groups %}
+  <section class="gen-frame" aria-label="{{ gen_label(group.gen) or 'No gen' }}">
+    <span class="gen-label">{{ gen_label(group.gen) or "No gen" }}</span>
+    <div class="gen-cells people">
+      {% for p in group.people %}
+      {% if viewer.is_member %}<a href="/classes/{{ course.id }}/people/{{ p.id }}" class="student-cell person-cell relative lift">{{ cell(p) }}</a>
+      {% else %}<div class="student-cell person-cell relative">{{ cell(p) }}</div>{% endif %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+{% else %}<p class="mute">Nobody is enrolled in this class yet.</p>{% endif %}

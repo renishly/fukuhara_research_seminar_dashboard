@@ -1,0 +1,8 @@
+{# The Documents tab: the class's shared Google Drive folder, browsed in place. #}
+{% set open_link %}<a href="{{ course.documents_url }}" target="_blank" rel="noopener noreferrer" class="link text-sm">Open in Google Drive &nearr;</a>{% endset %}
+{% call m.card("Documents", open_link) %}
+{% if documents_embed %}
+<iframe src="{{ documents_embed }}" title="Class documents (Google Drive)" class="h-[70vh] min-h-96 w-full border border-base-content/40 bg-white"></iframe>
+<p class="mute">Files are kept in Google Drive. If the folder looks empty, it may only be shared with certain Google accounts.</p>
+{% endif %}
+{% endcall %}

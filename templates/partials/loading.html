@@ -1,0 +1,17 @@
+{# What the card area shows while a page opens, or when it can't. ui.js picks
+   one of these from the templates in base.html; error.html uses them directly. #}
+{% set STATES = {
+  "loading": ("Loading", "", '<path class="go" d="M10 46L22 34L32 40L44 22L56 14"/>', ""),
+  "slow": ("Still loading", "The server may be waking up. This can take up to a minute.", '<path class="go" d="M10 46L22 34L32 40L44 22L56 14"/><path class="ck" d="M46 38a9 9 0 1 0 .01 0M46 42v5l4 2"/>', "seconds"),
+  "crash": ("The server had a problem", "It answered with an error. This is not your connection, and nothing you did.", '<path d="M10 22L22 16L30 26"/><path class="bad" d="M34 32L40 42L46 38L54 52"/>', "retry"),
+  "none": ("No answer from the server", "We waited 60 seconds. It may be restarting, so try again in a minute.", '<path d="M10 32H22L27 18L33 46L38 32H40"/><path class="gone" d="M43 32H56"/>', "retry"),
+  "offline": ("You are offline", "This page opens by itself when your connection is back.", '<path d="M8 40H22V30M42 34V24H56"/><path class="gap" d="M27 44L37 20"/>', ""),
+  "missing": ("This page is not here", "The link may be old, or it was removed. The site itself is working.", '<path d="M24 24a8 8 0 1 1 11 7.500c-2.500 1-3 2.500-3 5.500M32 44v3"/>', "home")} %}
+{% macro state(key, detail="") -%}
+{% set title, text, icon, action = STATES[key] %}
+<div class="ld" role="{{ 'alert' if action == 'retry' or key == 'offline' else 'status' }}"><span class="ld-ic"><svg viewBox="0 0 64 64" aria-hidden="true">{{ icon | safe }}</svg></span><div><strong>{{ title }}{% if key in ("loading", "slow") %}<span class="ld-dots" aria-hidden="true"><i></i><i></i><i></i></span>{% endif %}</strong>
+  {% if text %}<p>{{ text }}</p>{% endif %}{% if detail %}<p class="mute">{{ detail }}</p>{% endif %}
+  {% if action == "seconds" %}<p class="mute num"><span data-secs>6</span> seconds so far</p>{% endif %}
+  {% if action in ("retry", "home") %}<div class="ld-act">{% if action == "retry" %}<button type="button" class="btn btn-sm btn-primary" data-again>Try again</button>{% endif %}<a class="btn btn-sm {{ 'btn-primary' if action == 'home' }}" href="/classes">Go to home</a></div>{% endif %}
+</div></div>
+{%- endmacro %}

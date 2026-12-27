@@ -9,15 +9,15 @@
      too: forms come back with their error, and other errors as a pop-up. #}
   <meta name="htmx-config" content='{"responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "[45]..", "swap": true, "error": true}]}'>
 
-  <!-- IBM Plex Mono (Latin) and IBM Plex Sans JP (Japanese) from Google Fonts,
-       in two weights each (regular and bold) to keep the download small. -->
+  <!-- IBM Plex Mono from Google Fonts (regular and bold). Japanese text uses
+       the device's own font, which needs no download. -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&family=IBM+Plex+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&display=swap" rel="stylesheet">
 
   <!-- Tailwind CSS + daisyUI, built ahead of time from tailwind.input.css -->
   <link href="{{ static_url('tailwind.css') }}" rel="stylesheet">
-  <!-- The "bluepaper" look: borders, shadows, the moving grid, animations -->
+  <!-- The "bluepaper" look: borders, shadows, graphs, animations -->
   <link href="{{ static_url('theme.css') }}" rel="stylesheet">
   <!-- Hides elements marked x-cloak until Alpine.js has loaded -->
   <style>[x-cloak] { display: none !important; }</style>
@@ -30,19 +30,22 @@
 {# Signed-in pages put this sign-in's CSRF token in a header that every
    HTMX request sends (see security.py). #}
 <body class="min-h-screen font-sans antialiased"
-      {% if viewer %}hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
+      data-order="{% block order %}50{% endblock %}"
+      {% if viewer %}hx-headers='{"X-CSRF-Token": "{{ csrf }}"}' data-login="{{ login_mark }}"{% endif %}>
+  {# data-order: where this page is from left to right, so ui.js knows which way its cards swipe in. #}
 
   {% if viewer %}
-  {# Top bar: the seminar's name on the left; tools in the middle (Chat, OB/OG:
-     members only); the basics on the right (Classes, Members, account). #}
+  {# Top bar: the seminar's name on the left; tools in the middle (Chat, OB/OG
+     and Redang: members only); the basics on the right (Classes, Members, account). #}
   <nav class="navbar top-bar border-b-[1.5px] border-base-content bg-base-200/80 px-4">
     <div class="min-w-0">
-      <a href="/classes" class="font-bold tracking-tight truncate">Fukuhara<span class="hidden sm:inline"> Research</span> Seminar</a>
+      <a href="/classes" class="font-bold tracking-tight truncate">Fukuhara<span class="hidden sm:inline"> Research</span><span class="hidden min-[30rem]:inline"> Seminar</span></a>
     </div>
     <div class="flex items-center justify-center gap-1 text-sm" aria-label="Tools">
       {% if viewer.is_member %}
       <a href="/chat" class="btn btn-sm {{ 'btn-primary' if request and request.url.path == '/chat' else 'btn-outline' }}">&#10022; Chat</a>
       <a href="/alumni" class="btn btn-sm {{ 'btn-primary' if request and request.url.path == '/alumni' else 'btn-outline' }}">OB/OG</a>
+      <a href="{{ REDANG }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline">Agents on Redang <span aria-hidden="true">&#8599;</span></a>
       {% endif %}
     </div>
     <div class="flex flex-wrap items-center justify-end gap-1 text-sm">
@@ -68,6 +71,11 @@
   <!-- Pop-up messages ("toasts") appear here, bottom-right. -->
   <div id="toasts" class="toast toast-end z-[60] max-lg:mb-24" aria-live="polite"></div>
 
+  <!-- The label beside the cursor on graphs and pies. -->
+  <div id="tip" hidden></div>
+  {% import "partials/loading.html" as ld %}
+  {% for key in ld.STATES %}<template id="ld-{{ key }}">{{ ld.state(key) }}</template>
+  {% endfor %}
   <script src="{{ static_url('ui.js') }}"></script>
 </body>
 </html>

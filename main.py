@@ -7,13 +7,14 @@ This file only sets the app up. The pages and the API live in routes/:
   routes/auth.py        login, register, guest, logout, account
   routes/classes.py     the timeline, classes, and the class page with its tabs
   routes/coursework.py  assignments, exams, submissions and file downloads
-  routes/agents.py      students' agent dashboards and agent pages
-  routes/agent_api.py   the API that agents talk to (with their X-API-Key)
-  routes/members.py     the admins' Members page
+  routes/outputs.py     what members' AI agents produced: people, outputs, forecasts
+  routes/submit_api.py  the API agents send their work to (with an upload key)
+  routes/old_api.py     the same for agents from before v2, with their own key
+  routes/chat.py, alumni.py, members.py   the seminar chat, OB/OG, the admins' Members page
+
+There is no background work: everything happens when a page is opened.
 """
 
-import asyncio
-import os
 import traceback
 from contextlib import asynccontextmanager
 
@@ -23,17 +24,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy.exc import SQLAlchemyError
-from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
-from sqlmodel import Session
 
 # Importing db also loads your .env file (see the top of db.py).
 import storage
-import datapoint_types
-import links as link_check
-import market
-from db import create_db_and_tables, engine
-from routes import agent_api, agents, alumni, auth, chat, skill_upload, classes, coursework, links, live_feed, members, skills, skills_api
+from db import create_db_and_tables
+from routes import alumni, auth, chat, classes, coursework, members, old_api, outputs, submit_api
 from web import BASE_DIR, alert_html, templates
 
 
@@ -44,55 +40,7 @@ async def lifespan(app: FastAPI):
     create_db_and_tables()
     status = storage.check()
     print(f"File storage: {status['where']}. {'OK' if status['ok'] else 'PROBLEM'}: {status['message']}")
-    schedule = None if os.getenv("SEMINAR_TESTING") == "1" else asyncio.create_task(organizer_schedule())
     yield
-    if schedule:
-        schedule.cancel()
-
-
-ORGANIZER_CHECK_SECONDS = 300
-
-
-def organize_if_due() -> None:
-    with Session(engine) as db:
-        record = market.run_if_due(db)
-        if record:
-            print(f"Market organizer ({record.trigger}): {record.message}")
-
-
-def sort_data_points_if_due() -> None:
-    """Ask the AI for the types of new data point names (datapoint_types.run_if_due())."""
-    with Session(engine) as db:
-        record = datapoint_types.run_if_due(db)
-        if record:
-            print(f"Data point sorter: {record.message}")
-
-
-def check_links_if_due() -> None:
-    """The daily check of students' outside links (link_check.check_due())."""
-    with Session(engine) as db:
-        link_check.check_due(db)
-
-
-async def organizer_schedule():
-    """Every few minutes, run the skills market organizer if an update is due
-    (15:00 JST every day; see market.due()). The first check is shortly after
-    starting, so a server that slept through 15:00 catches up when it wakes."""
-    await asyncio.sleep(20)
-    while True:
-        try:
-            await run_in_threadpool(organize_if_due)
-        except Exception as error:  # noqa: BLE001 - never let the schedule stop
-            print(f"Market organizer: {error}")
-        try:
-            await run_in_threadpool(sort_data_points_if_due)
-        except Exception as error:  # noqa: BLE001 - never let the schedule stop
-            print(f"Data point sorter: {error}")
-        try:
-            await run_in_threadpool(check_links_if_due)
-        except Exception as error:  # noqa: BLE001 - never let the schedule stop
-            print(f"Link check: {error}")
-        await asyncio.sleep(ORGANIZER_CHECK_SECONDS)
 
 
 app = FastAPI(title="Fukuhara Research Seminar Dashboard", lifespan=lifespan)
@@ -109,10 +57,10 @@ app.add_middleware(
                            "image/jpeg", "image/gif", "image/webp", "text/event-stream"),
 )
 
-# The order matters where addresses look alike: e.g. POST /classes/1/agents
-# (agents.py) or /classes/1/skills (skills.py) must be found before
-# /classes/1/{assignments or exams} (coursework.py), so coursework comes last.
-for module in (auth, classes, agents, links, live_feed, alumni, chat, skill_upload, skills, skills_api, agent_api, members, coursework):
+# The order matters where addresses look alike: e.g. POST /classes/1/links
+# (outputs.py) must be found before POST /classes/1/{assignments or exams}
+# (coursework.py), so coursework comes last.
+for module in (auth, classes, outputs, alumni, chat, submit_api, old_api, members, coursework):
     app.include_router(module.router)
 
 
@@ -181,7 +129,7 @@ async def friendly_validation_errors(request: Request, error: RequestValidationE
 
 DATABASE_FULL = (
     "The database is full, so the site can't save anything right now (pages can still be read). "
-    "Please tell an admin: they can free space by deleting old classes or agents."
+    "Please tell an admin: they can free space by deleting old classes or outputs."
 )
 SOMETHING_WENT_WRONG = "Something went wrong on the server. Please try again; if it keeps happening, tell an admin."
 
@@ -197,8 +145,7 @@ async def friendly_server_errors(request: Request, error: Exception):
     """Any unexpected error: a plain explanation instead of "Internal Server Error".
 
     The full details still go to the server's log (Render's "Logs" tab).
-    Agents get 503, which the connector treats as "try again later": their
-    outputs wait in its offline buffer instead of being lost.
+    Agents get 503, which the connector treats as "try again later".
     """
     traceback.print_exception(error)
     full = database_is_read_only(error)

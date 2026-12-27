@@ -1,0 +1,129 @@
+{# The drawn pieces used on several pages. Import with:
+   {% import "partials/macros.html" as m with context %}  (context: viewer, who) #}
+
+{# --- People -------------------------------------------------------------- #}
+
+{# The round person marker; your own is cobalt. #}
+{% macro mark(big=false, me=false) -%}
+<span class="pm{{ ' pm-big' if big }}{{ ' pm-me' if me }}"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5" r="3.1"/><path d="M1.8 15c.3-4 2.8-5.9 6.2-5.9s5.9 1.9 6.2 5.9z"/></svg></span>
+{%- endmacro %}
+
+{# Marker and name, linked to that person's page in the class. #}
+{% macro person(user, course_id, show="") -%}
+<span class="who">{{ mark(me=viewer.id == user.id) }}<a class="link" href="/classes/{{ course_id }}/people/{{ user.id }}{{ '?show=' ~ show if show }}">{{ user.full_name }}</a></span>
+{%- endmacro %}
+
+{# An agent's name, linked to its page on Redang if it has one. #}
+{% macro agent(a) -%}
+{% if a.redang_url %}<a class="link" href="{{ a.redang_url }}" target="_blank" rel="noopener noreferrer">{{ a.name }} <span aria-hidden="true">&#8599;</span></a>{% else %}{{ a.name }}{% endif %}
+{%- endmacro %}
+
+{# --- Outputs --------------------------------------------------------------- #}
+
+{% set TYPE_ICONS = {
+  "report": '<path d="M5 2.500h9.500L19 7v14.500H5z"/><path d="M14 3v5h5M8 12h8M8 15h8M8 18h5"/>',
+  "weekly": '<path d="M3 5h18v16H3zM3 10h18M8 2.500V7M16 2.500V7"/><path d="M7.500 15.500l3 2.500 6-5"/>',
+  "debate": '<path d="M2.500 3h12.500v9H8l-3 3v-3H2.500z"/><path d="M17.500 8.500h4V17H19v3l-3-3H9.500v-2.500"/>'} %}
+{% macro type_icon(kind, small=false) -%}
+<span class="tico t-{{ kind }}{{ ' tico-s' if small }}" title="{{ OUTPUT_KINDS[kind] }}"><svg viewBox="0 0 24 24" aria-hidden="true">{{ TYPE_ICONS[kind] | safe }}</svg></span>
+{%- endmacro %}
+
+{# Outputs, newest first (agentwork.output_lines). people: say whose each is. #}
+{% macro feed(outputs, people=false) -%}
+<ul class="feed">
+  {% for o in outputs %}
+  <li data-type="{{ o.kind }}"><time datetime="{{ o.created_at.isoformat() }}"><strong>{{ o.created_at | day }}</strong>{{ o.created_at | clock }}</time>{{ type_icon(o.kind) }}
+    <div class="min-w-0"><a href="/agent-outputs/{{ o.id }}" class="link font-semibold break-words">{{ o.title }}</a>
+      <div class="mute">{% if people and o.person %}{{ person(o.person, o.course_id) }} &middot; {% endif %}Agent: {{ agent(o.agent) }} &middot; {{ o.format }}</div></div>
+    <span class="tag">{{ OUTPUT_KINDS[o.kind] }}</span></li>
+  {% endfor %}
+</ul>
+{%- endmacro %}
+
+{# --- Forecasts -------------------------------------------------------------- #}
+
+{% macro view(name) -%}{% if name %}<span class="view {{ view_key(name) }}">{{ name }}</span>{% endif %}{%- endmacro %}
+
+{# The graph behind a row's week columns (charts.band). #}
+{% macro graph(row, weeks) -%}
+{% set b = band(row, weeks) %}
+<div class="band" style="--n:{{ b.weeks }};height:{{ b.height }}px">
+  <svg viewBox="0 0 {{ b.weeks * 100 }} {{ b.height }}" preserveAspectRatio="none" aria-hidden="true"><path class="mk-ln" d="{{ b.market_path }}"/><path class="ln" d="{{ b.path }}"/></svg>
+  {% if b.today_y is not none %}<span class="mline" style="top:{{ '%.1f' % b.today_y }}px"></span>{% endif %}
+  {% for c in b.cells %}{% set p = c.point %}
+  {% set market = (row.price_name if row.reported else "market") ~ " that week " ~ (p.market | num) if p.market is not none else "" %}
+  {% if not p.forecast %}
+  <span class="wk" data-tip="{{ p.label }}: no forecast sent{{ ', ' ~ market if market }}"><span class="none">not sent</span></span>
+  {% else %}
+  <span class="wk" data-tip="{{ p.label }}: forecast {{ p.shown }}{{ ', ' ~ market if market }}{{ ' (%+.0f%%)' % p.gap if p.gap is not none }}">
+    {%- if c.y is not none %}<strong class="num" style="top:{{ '%.1f' % c.text_y }}px">{{ p.shown }}</strong><i style="top:{{ '%.1f' % (c.y - 4) }}px"></i>
+    {%- if c.last %}<b class="ring" title="Latest forecast" style="top:{{ '%.1f' % (c.y - 10) }}px"></b>{% endif %}
+    {%- else %}<span class="none font-bold">{{ p.shown }}</span>{% endif %}{{ view(p.forecast.view) }}</span>
+  {% endif %}
+  {% endfor %}
+  {% if b.today_y is not none %}
+  <span class="mcell" data-tip="{{ row.price_name ~ ', reported by the agent' if row.reported else 'Market price today' }}: {{ row.today | num }}. The dotted line marks this price."><i class="mdot" style="top:{{ '%.1f' % b.today_y }}px"></i><strong class="num" style="top:{{ '%.1f' % b.today_y }}px">{{ row.today | num }}</strong>{% if row.reported %}<small style="top:{{ '%.1f' % (b.today_y + 13) }}px">{{ row.price_name }}</small>{% endif %}</span>
+  {% else %}<span class="mcell wk"><span class="none">&mdash;</span></span>{% endif %}
+</div>
+{%- endmacro %}
+
+{# The graph on its own, with its week headings (a person's page, one forecast). #}
+{% macro solo_graph(row, weeks) -%}
+<div class="scroll"><div class="solo">
+  <div class="solo-h" style="--n:{{ weeks }}">{% for p in row.points[-weeks:] %}<span>{{ p.label }}</span>{% endfor %}<span>{{ 'Latest' if row.reported else 'Today' }}</span></div>
+  {{ graph(row, weeks) }}
+</div></div>
+{%- endmacro %}
+
+{# What the lines are. #}
+{% macro keys(source="", row=none) -%}
+{% set own = row and row.reported %}
+<p class="keys"><span><i></i>Forecast</span><span><i class="k-m"></i>{{ row.price_name if own else 'Market price' }}, week by week</span><span><i class="k-t"></i>{{ 'The latest one' if own else "Today's market price" }}, carried back to compare</span>{% if source %}<span class="mute">{{ source }}</span>{% endif %}</p>
+{%- endmacro %}
+
+{# Where a row's market price comes from. #}
+{% macro price_from(row) -%}
+{% if row.note %}{{ row.note }}{% elif row.reported %}Reported by the agent, {{ row.today_day.day }} {{ row.today_day.strftime("%b") }}{% elif row.today_day %}{{ price_source }}, close of {{ row.today_day.day }} {{ row.today_day.strftime("%b") }}{% else %}No price to compare with: the agent can send the stock code, or its own price if it isn't on Yahoo Finance{% endif %}
+{%- endmacro %}
+
+{# An arrow, the number, and a bar from the middle that reaches the edge at ±edge %. #}
+{% macro change(percent, edge, main, extra, label) -%}
+{% set c = change_bar(percent, edge) %}
+<div class="dbar {{ c.side }}"><span class="num"><b aria-hidden="true">{{ c.arrow }}</b> <strong>{{ main }}</strong>{% if extra %} <span class="mute">{{ extra }}</span>{% endif %}</span><span class="track" role="img" aria-label="{{ label }}: {{ '%+.1f' % percent }}%"><i style="{{ c.from }}:50%;width:{{ c.width }}%"></i></span></div>
+{%- endmacro %}
+
+{# --- Pies ---------------------------------------------------------------------- #}
+
+{# parts: [{"label", "count", "colour", "url"?}]. The caller can write the legend. #}
+{% macro pie_chart(parts, unit) -%}
+{% set drawn = pie(parts) %}
+<div class="pie"><svg viewBox="0 0 120 120" role="img" aria-label="{{ drawn.total }} {{ unit }}. {% for s in drawn.slices %}{{ s.label }} {{ s.count }}{{ '; ' if not loop.last }}{% endfor %}">
+  {%- for s in drawn.slices %}
+  {%- if s.url %}<a href="{{ s.url }}" target="_blank" rel="noopener noreferrer" aria-label="{{ s.label }} on Redang">{% endif -%}
+  {%- set tip = "%s: %d (%.0f%%)%s" | format(s.label, s.count, s.share, ", opens its Redang page" if s.url else "") -%}
+  {%- if s.path %}<path d="{{ s.path }}" fill="{{ s.colour }}" data-tip="{{ tip }}"/>{% else %}<circle cx="60" cy="60" r="56" fill="{{ s.colour }}" data-tip="{{ tip }}"/>{% endif -%}
+  {%- if s.url %}</a>{% endif -%}
+  {%- endfor -%}
+  {%- for s in drawn.slices if s.numbered %}<g class="pl"><circle cx="{{ s.x }}" cy="{{ s.y }}" r="9"/><text x="{{ s.x }}" y="{{ s.y }}">{{ s.count }}</text></g>{% endfor -%}
+  </svg><ul>{% if caller is defined %}{{ caller(drawn.slices) }}{% else %}{% for s in drawn.slices %}<li><i style="background:{{ s.colour }}"></i><strong>{{ s.label }}</strong><span class="num">{{ s.count }} <span class="mute">{{ "%.0f" % s.share }}%</span></span></li>{% endfor %}{% endif %}</ul></div>
+{%- endmacro %}
+
+{% macro data_pie(parts) -%}
+{% if parts %}{{ pie_chart(parts, "data points") }}{% else %}<p class="mute">No data points listed.</p>{% endif %}
+{%- endmacro %}
+
+{# The small pie in the Forecasts table: point at it for the types. #}
+{% macro mini_pie(person, parts, url) -%}
+{% if parts %}{% set drawn = pie(parts, 20, 19) %}
+<a class="mini" href="{{ url }}" data-rich aria-label="{{ person.full_name }}: {{ drawn.total }} data points ({% for s in drawn.slices %}{{ s.label }} {{ s.count }}{{ ', ' if not loop.last }}{% endfor %}). Open their agent outputs"><svg viewBox="0 0 40 40" aria-hidden="true">
+  {%- for s in drawn.slices %}{% if s.path %}<path d="{{ s.path }}" fill="{{ s.colour }}"/>{% else %}<circle class="whole" cx="20" cy="20" r="19" fill="{{ s.colour }}"/>{% endif %}{% endfor -%}
+  <circle cx="20" cy="20" r="10" fill="#fff"/><text x="20" y="20">{{ drawn.total }}</text></svg><template><b>{{ person.full_name }}: {{ drawn.total }} data points</b><ul>{% for s in drawn.slices %}<li><i style="background:{{ s.colour }}"></i>{{ s.label }}<strong>{{ s.count }}</strong></li>{% endfor %}</ul></template></a>
+{% else %}<span class="mute">none listed</span>{% endif %}
+{%- endmacro %}
+
+{# --- Frames ---------------------------------------------------------------------- #}
+
+{# {% call m.card("Title", side) %}...{% endcall %} #}
+{% macro card(title, side="") -%}
+<section class="card"><div class="card-body gap-3"><div class="head"><h2 class="card-title">{{ title }}</h2>{{ side }}</div>{{ caller() }}</div></section>
+{%- endmacro %}

@@ -1,0 +1,7 @@
+{# Your upload key, shown when asked for. #}
+<div class="space-y-2" x-data="{ copied: false }">
+  {% if replaced %}<p class="text-sm font-semibold">This is your new key. The old one has stopped working: give your agents this one.</p>{% endif %}
+  <div class="flex flex-wrap items-center gap-2"><code class="break-all" x-ref="key">{{ key }}</code>
+    <button type="button" class="btn btn-xs" @click="navigator.clipboard.writeText($refs.key.textContent); copied = true" x-text="copied ? 'Copied' : 'Copy key'">Copy key</button></div>
+  <p class="mute">Anyone with this key can add to your page. Keep it in an environment variable, never in shared code.</p>
+</div>

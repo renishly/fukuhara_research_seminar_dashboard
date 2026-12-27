@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Members{% endblock %}
+{% block order %}40{% endblock %}
 {% block content %}
 {# One row per account. Each action is a small plain form; risky ones ask first (Alpine). #}
 {% macro member_row(user) %}
@@ -48,7 +49,7 @@
   {% if user.id != viewer.id %}
   <form x-show="deleting" x-cloak method="post" action="/members/{{ user.id }}/delete" class="space-y-2 border border-error p-3">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
-    <p class="text-sm">Delete the account of <strong>{{ user.full_name }}</strong>, with their submissions, agents and all their data?
+    <p class="text-sm">Delete the account of <strong>{{ user.full_name }}</strong>, with their submissions, agent outputs and all their data?
       <strong>This can't be undone.</strong></p>
     <div class="flex flex-wrap items-center gap-2">
       <input type="password" name="password" required autocomplete="current-password" placeholder="Your password"

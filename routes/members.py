@@ -3,28 +3,19 @@
 from fastapi import APIRouter, Depends, Form, Request
 from sqlmodel import Session, delete, select, update
 
-import market
+import agentwork
 from db import (
     Alumnus,
     AlumnusContact,
     ChatMessage,
-    ExternalLink,
-    SkillSeen,
-    SkillVote,
     DATABASE_LIMIT,
-    Agent,
     ClassVisit,
     Course,
     CourseEnrolledUser,
     CourseHiddenUser,
-    FeedFilter,
-    Folder,
+    DashboardLink,
     Gen,
     LoginSession,
-    MonitorNotifySetting,
-    NotifySetting,
-    Skill,
-    SkillTree,
     StoredFile,
     Submission,
     Task,
@@ -35,7 +26,7 @@ from db import (
 )
 from names import assign_guest_number, placeholder, split_other_names
 from routes.auth import full_name_error, other_names_error
-from routes.common import delete_agent, delete_submission, not_found
+from routes.common import delete_submission, not_found
 from security import (
     Viewer,
     checked_admin,
@@ -161,7 +152,7 @@ def reset_password(request: Request, user_id: int, viewer: Viewer = Depends(chec
 @router.post("/members/{user_id}/delete")
 def delete_member(request: Request, user_id: int, password: str = Form(""), viewer: Viewer = Depends(checked_admin),
                   db: Session = Depends(get_session)):
-    """Delete an account with its submissions, agents and their data. Needs the admin's password."""
+    """Delete an account with its submissions and agents' work. Needs the admin's password."""
     user = get_member(db, user_id)
     if user.id == viewer.id:
         return members_page(request, db, viewer, 400, error="You can't delete your own account here.")
@@ -170,22 +161,12 @@ def delete_member(request: Request, user_id: int, password: str = Form(""), view
     name = user.full_name
     for submission in db.exec(select(Submission).where(Submission.student_id == user.id)).all():
         delete_submission(db, submission)
-    market.forget_votes(db, db.exec(select(Skill.id).where(Skill.owner_id == user.id)).all())
-    db.exec(delete(Skill).where(Skill.owner_id == user.id))
-    # Their votes, chat, and OB/OG records (the alumni they added stay, without the name).
-    db.exec(delete(SkillVote).where(SkillVote.user_id == user.id))
-    db.exec(delete(SkillSeen).where(SkillSeen.user_id == user.id))
+    # Their chat, and OB/OG records (the alumni they added stay, without the name).
     db.exec(delete(ChatMessage).where(ChatMessage.user_id == user.id))
     db.exec(update(AlumnusContact).where(AlumnusContact.member_id == user.id).values(member_id=None))
     db.exec(update(Alumnus).where(Alumnus.added_by == user.id).values(added_by=None))
-    for agent in db.exec(select(Agent).where(Agent.owner_id == user.id)).all():
-        delete_agent(db, agent)
-    db.exec(delete(ExternalLink).where(ExternalLink.owner_id == user.id))
-    for tree in db.exec(select(SkillTree).where(SkillTree.owner_id == user.id)).all():
-        market.delete_tree(db, tree)
-    for model, column in ((Folder, Folder.owner_id), (NotifySetting, NotifySetting.user_id),
-                          (MonitorNotifySetting, MonitorNotifySetting.user_id),
-                          (FeedFilter, FeedFilter.user_id),
+    agentwork.delete_all(db, owner_id=user.id)
+    for model, column in ((DashboardLink, DashboardLink.owner_id),
                           (LoginSession, LoginSession.user_id), (ClassVisit, ClassVisit.user_id),
                           (CourseEnrolledUser, CourseEnrolledUser.user_id),
                           (CourseHiddenUser, CourseHiddenUser.user_id)):

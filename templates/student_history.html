@@ -2,10 +2,11 @@
 {% import "partials/breadcrumbs.html" as nav %}
 {% import "partials/content.html" as content %}
 {% block title %}{{ who(student) }} · {{ kinds | capitalize }}{% endblock %}
+{% block order %}11{% endblock %}
 {% block content %}
 <main class="mx-auto max-w-4xl space-y-8 px-4 py-8">
   <header class="space-y-2">
-    {{ nav.crumbs([("Classes", "/classes"), (mask(course_name(course)), "/classes/%d?tab=%s" % (course.id, kinds)),
+    {{ nav.crumbs([("Classes", "/classes"), (mask(course_name(course)), "/classes/%d?tab=coursework" % course.id),
                    (kinds | capitalize, None)]) }}
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>

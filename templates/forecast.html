@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% import "partials/macros.html" as m with context %}
+{% import "partials/breadcrumbs.html" as nav %}
+{% block title %}{{ latest.company }} · {{ person.full_name }}{% endblock %}
+{% block order %}15{% endblock %}
+{% block content %}
+{# One member's forecast of one company. #}
+{% set unit = latest.unit %}
+<main class="wrap">
+  <header class="space-y-2">
+    {{ nav.crumbs([(course_name(course), "/classes/%d?tab=forecasts" % course.id), ("Forecasts", "/classes/%d?tab=forecasts" % course.id), (person.full_name, "/classes/%d/people/%d" % (course.id, person.id)), (latest.company, none)]) }}
+    <h1 class="page-title text-3xl font-bold break-words">{{ latest.company }}</h1>
+    <p class="mute">{{ m.person(person, course.id) }} &middot; Agent: {{ m.agent(agent) }}{% if latest.stock %} &middot; Stock code {{ latest.stock }}{% endif %}{% if latest.monitor_id %} &middot; History of the monitor <strong>{{ latest.monitor_name }}</strong>{% endif %}</p>
+  </header>
+
+  {% if row %}
+  {% call m.card("This week" if row.current else "Latest forecast, week " ~ (row.latest.week[-2:] | int)) %}
+  <dl class="figs">
+    <div><dt>Forecast</dt><dd class="big num">{{ (row.latest.value if row.latest.value is not none else row.latest.decision) | num }} {{ unit }}</dd></div>
+    {% if row.today is not none %}<div><dt>{{ row.price_name }}</dt><dd class="big num">{{ row.today | num }} {{ unit }}</dd><dd class="mute">{{ m.price_from(row) }}</dd></div>{% endif %}
+    {% if row.gap is not none %}<div><dt>vs {{ row.price_name if row.reported else "market" }}</dt><dd class="big num">{{ "%+.0f" % row.gap }}%</dd></div>{% endif %}
+    {% if row.latest.view %}<div><dt>View</dt><dd>{{ m.view(row.latest.view) }}</dd></div>{% endif %}
+  </dl>
+  {% if row.today is none %}<p class="mute">{{ m.price_from(row) }}</p>{% endif %}
+  {{ m.keys("", row) }}
+  {{ m.solo_graph(row, row.points | length) }}
+  {% endcall %}
+  {% endif %}
+
+  <div class="two">
+    {% call m.card("Week by week") %}
+    <div class="scroll"><table class="grid-t"><tbody>
+      {% for f in sent %}
+      {% set point = (row.points | selectattr("week", "equalto", f.week) | first) if row else none %}
+      <tr><th scope="row" class="num">Wk {{ f.week[-2:] | int }}<br><span class="mute">{{ f.created_at | day }}</span></th>
+        <td class="num">{{ (f.value if f.value is not none else f.decision) | num }}<br>{{ m.view(f.view) }}</td>
+        <td class="num mute">{% if point and point.market is not none %}{{ row.price_name if row.reported else "Market" }}<br>{{ point.market | num }}{% endif %}</td>
+        <td class="break-words whitespace-pre-line">{{ f.reason or "" }}</td>
+        {% if can_delete and not f.monitor_id %}<td><button type="button" class="sublink" hx-post="/forecasts/{{ f.id }}/delete" hx-target="#toasts" hx-swap="beforeend" hx-confirm="Delete the forecast of week {{ f.week[-2:] | int }}?">Delete</button></td>{% endif %}</tr>
+      {% endfor %}
+    </tbody></table></div>
+    {% endcall %}
+    <div class="grid gap-6">
+      {% call m.card("Where its data came from") %}{{ m.data_pie(data_parts(latest.data_points)) }}{% if latest.data_points %}{% include "partials/data_names.html" %}{% endif %}{% endcall %}
+      {% call m.card("Evidence and debates") %}
+      {% if latest.evidence or debates %}
+      <ul class="rows">
+        {% for source in latest.evidence or [] %}<li><span class="when">Source</span>{% if source.url %}<a class="link break-words" style="justify-self: start" href="{{ source.url }}" target="_blank" rel="noopener noreferrer nofollow">{{ source.title }}</a>{% else %}<span>{{ source.title }}</span>{% endif %}<span></span></li>{% endfor %}
+        {% for d in debates %}<li><span class="when">Debate</span><a class="link break-words" style="justify-self: start" href="/agent-outputs/{{ d.id }}">{{ d.title }}</a><span class="mute">{{ d.created_at | day }}</span></li>{% endfor %}
+      </ul>
+      {% else %}<p class="mute">None sent.</p>{% endif %}
+      {% endcall %}
+    </div>
+  </div>
+</main>
+{% endblock %}

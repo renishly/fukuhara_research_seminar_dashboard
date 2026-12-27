@@ -1,6 +1,6 @@
 {% extends "partials/modal.html" %}
 {# The submission form (the student's own). Content is files (the default)
-   or text. The dropdown lists the 5 most recent assignments/exams of this tab;
+   or text. The dropdown lists the 5 most recent assignments (or exams);
    "Show older..." adds the rest. #}
 {% import "partials/dropzone.html" as drop %}
 {% block body %}
@@ -8,7 +8,14 @@
 <form class="space-y-3" hx-post="{{ '/submissions/%d/edit' % submission.id if submission else '/classes/%d/%s/submissions' % (course.id, kinds) }}"
       hx-encoding="multipart/form-data" hx-target="closest .modal" hx-swap="outerHTML"
       x-data="{ mode: '{{ v.mode }}', older: {{ 'true' if show_older else 'false' }}, deleting: false }">
-  <h3 class="text-lg font-bold">{{ "Edit submission" if submission else "New submission" }}</h3>
+  <h3 class="text-lg font-bold">{{ "Edit submission" if submission else "Submit coursework" }}</h3>
+  {% if course.has_exams and not submission %}
+  <div class="join">
+    {% for key, label in [("assignments", "Assignment"), ("exams", "Exam")] %}
+    <button type="button" class="btn btn-sm join-item {{ 'btn-primary' if kinds == key }}" hx-get="/classes/{{ course.id }}/{{ key }}/submissions/new" hx-target="closest .modal" hx-swap="outerHTML">{{ label }}</button>
+    {% endfor %}
+  </div>
+  {% endif %}
   {% if error %}<div role="alert" class="alert alert-error alert-soft text-sm">{{ error }}</div>{% endif %}
   <fieldset class="fieldset">
     <legend class="fieldset-legend">Title (optional)</legend>

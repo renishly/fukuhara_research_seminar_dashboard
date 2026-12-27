@@ -1,0 +1,52 @@
+{# The Coursework tab: assignments and exams together. Work members do
+   themselves; what their agents make is on the Agent outputs tab. #}
+<div class="head">
+  {% if tasks | map(attribute="kind") | unique | list | length > 1 %}
+  <div class="join" role="group" aria-label="Show">
+    {% for key, label in [("", "All"), ("assignment", "Assignments"), ("exam", "Exams")] %}
+    <button type="button" class="btn btn-sm join-item {{ 'btn-primary' if not key }}" data-only="{{ key }}">{{ label }}</button>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <p class="mute" style="flex: 1 1 16rem">Work you do yourself.{% if course.has_agents %} What AI agents make goes in <a class="link" href="/classes/{{ course.id }}?tab=outputs">Agent outputs</a>.{% endif %}</p>
+  <div class="flex flex-wrap gap-2">
+    {% if can_manage %}
+    <button type="button" class="btn btn-sm" hx-get="/classes/{{ course.id }}/assignments/new" hx-target="#modal">+ Add assignment</button>
+    {% if course.has_exams %}<button type="button" class="btn btn-sm" hx-get="/classes/{{ course.id }}/exams/new" hx-target="#modal">+ Add exam</button>{% endif %}
+    {% endif %}
+    {% if can_submit %}<button type="button" class="btn btn-primary btn-sm" hx-get="/classes/{{ course.id }}/assignments/submissions/new" hx-target="#modal">+ Submit coursework</button>{% endif %}
+  </div>
+</div>
+
+{% if todo %}{% call m.card("To do") %}{% include "partials/todo.html" %}{% endcall %}{% endif %}
+
+{% set history %}<span class="flex flex-wrap gap-3 text-sm"><a class="link" href="/classes/{{ course.id }}/assignments">All assignments</a>{% if course.has_exams %}<a class="link" href="/classes/{{ course.id }}/exams">All exams</a>{% endif %}</span>{% endset %}
+{% if viewer.is_member and tasks and rows %}
+{% call m.card("Everyone's coursework", history) %}
+<div class="scroll">
+  <table class="grid-t sticky-first">
+    <thead><tr><th scope="col">Member</th>
+      {% for t in tasks %}<th scope="col" data-kind="{{ t.kind }}"><a class="link" href="/classes/{{ course.id }}/{{ t.kind }}s#task-{{ t.id }}">{{ t.title }}</a><br><span class="mute">{{ t.due_at | day }}{{ " · exam" if t.kind == "exam" }}</span></th>{% endfor %}
+    </tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr><th scope="row"><span class="who">{{ m.mark(me=viewer.id == row.student.id) }}<span><a class="link" href="/classes/{{ course.id }}/assignments/students/{{ row.student.id }}">{{ row.student.full_name }}</a> <span class="mute">{{ gen_label(gens.get(row.student.gen_id)) }}</span></span></span></th>
+        {% for kind, status in row.cells %}<td data-kind="{{ kind }}"><span class="badge badge-sm sub-{{ status }}">{{ {"on_time": "On time", "late": "Late", "missing": "Missing", "pending": "Not due"}[status] }}</span></td>{% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="mute">Work counts once it's linked to its assignment or exam on the submit form. Click a name to read that member's submissions.</p>
+{% endcall %}
+{% else %}
+{% call m.card("Assignments and exams" if course.has_exams else "Assignments", history) %}
+{% if tasks %}
+<ul class="rows">
+  {% for t in tasks | reverse %}
+  <li data-kind="{{ t.kind }}"><span class="when">{{ t.kind | capitalize }}</span><a class="link font-semibold break-words" style="justify-self: start" href="/classes/{{ course.id }}/{{ t.kind }}s#task-{{ t.id }}">{{ mask(t.title) }}</a><span class="mute">Due {{ t.due_at | day }} {{ t.due_at | clock }}</span></li>
+  {% endfor %}
+</ul>
+{% else %}<p class="mute">Nothing posted yet.</p>{% endif %}
+{% endcall %}
+{% endif %}

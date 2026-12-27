@@ -64,8 +64,7 @@
 }
 
 @theme {
-  /* IBM Plex Mono for Latin text; IBM Plex Sans JP so Japanese names display
-     properly; then the system's own fonts while those load. */
-  --font-sans: "IBM Plex Mono", "IBM Plex Sans JP", ui-monospace, SFMono-Regular, Menlo, "Hiragino Sans", "Yu Gothic", monospace;
-  --font-mono: "IBM Plex Mono", "IBM Plex Sans JP", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* IBM Plex Mono for Latin text; Japanese uses the device's own font. */
+  --font-sans: "IBM Plex Mono", "Hiragino Sans", "Yu Gothic", "Noto Sans JP", ui-monospace, monospace;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, "Hiragino Sans", "Yu Gothic", monospace;
 }

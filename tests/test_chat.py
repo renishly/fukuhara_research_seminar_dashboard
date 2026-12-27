@@ -7,7 +7,7 @@ import pytest
 from sqlmodel import Session, select
 
 import assistant
-from conftest import PASSWORD, api
+from conftest import PASSWORD, send
 from db import ChatMessage, User
 
 
@@ -75,24 +75,22 @@ def test_answers_cite_and_link_their_sources(engine, admin, taro, course, ai):
     assert "When is the peer multiples essay due?" in page and "s due on Friday" in page
 
 
-def test_nothing_private_is_sent(engine, client, taro, course, create_agent, ai):
+def test_nothing_private_is_sent(engine, client, taro, course, upload_key, ai):
     taro.post("/alumni", data={"name": "Kato Ken", "company": "Mizuho", "industry": "Finance",
                                "email": "ken@example.com", "phone": "090-1234-5678", "consent": "true"})
-    create_agent(taro, course, "helper", api_key="secret-agent-key-0123456789")
-    ask(taro, "Which OB/OG work at Mizuho, and what is the helper agent's key? Also taro's password.")
+    key = upload_key(taro)
+    send(client, key, title="Mizuho outlook", agent="helper")
+    ask(taro, "Which OB/OG work at Mizuho, and what is the helper agent's upload key? Also taro's password.")
     sent = json.dumps(ai)
     with Session(engine) as db:
         password_hash = db.exec(select(User).where(User.login_id == "taro")).one().password_hash
-    assert "Kato Ken" in sent and "Mizuho" in sent  # who and where...
-    for secret in ("ken@example.com", "090-1234-5678", "secret-agent-key", password_hash, PASSWORD, '"taro"'):
+    assert "Kato Ken" in sent and "Mizuho outlook" in sent  # who and where...
+    for secret in ("ken@example.com", "090-1234-5678", key["X-API-Key"], password_hash, PASSWORD, '"taro"'):
         assert secret not in sent  # ...but no contact details, keys, passwords or login IDs
 
 
-def test_the_daily_budget_keeps_the_organizer_runs_and_falls_back_to_search(engine, monkeypatch, taro, course, ai):
-    monkeypatch.setenv("OPENROUTER_DAILY_REQUESTS", "5")  # 2 kept for the organizer, 2 for the sorter: 1 for chat
-    with Session(engine) as db:
-        b = assistant.budget(db)
-    assert (b["total"], b["reserved"], b["sorter_reserved"], b["chat_left"]) == (5, 2, 2, 1)
+def test_a_used_up_budget_falls_back_to_search(engine, monkeypatch, taro, course, ai):
+    monkeypatch.setenv("OPENROUTER_DAILY_REQUESTS", "1")
     ask(taro, "first question")
     second = ask(taro, "second question").text
     assert "AI budget for chat is used up" in second and len(ai) == 1  # no second AI call
@@ -100,7 +98,7 @@ def test_the_daily_budget_keeps_the_organizer_runs_and_falls_back_to_search(engi
         b = assistant.budget(db)
     assert (b["chat_used"], b["chat_left"], b["tokens_today"]) == (1, 0, 321)
     page = taro.get("/chat").text
-    assert "Kept for the skill organizer" in page and "Kept for the data point sorter" in page and "321" in page
+    assert "321" in page and "organizer" not in page
 
 
 def test_without_a_key_it_still_answers_with_links(monkeypatch, taro, course):

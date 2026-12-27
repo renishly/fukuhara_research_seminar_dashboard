@@ -1,0 +1,91 @@
+{% extends "partials/modal.html" %}
+{# "Add an agent output", on your own page: fill it in yourself, or let your agent send it. #}
+{% import "partials/dropzone.html" as drop %}
+{% block size %}max-w-2xl{% endblock %}
+{% block body %}
+{% set v = values %}
+<div x-data='{ how: "hand", pick: {{ pick | tojson }}, agent: {{ (v.agent or (agents[0].name if agents else "new")) | tojson }}, monitor: {{ (v.monitor or (monitors[0] if monitors else "new")) | tojson }},  copied: "", form: "python", mine: {{ (v.is_forecast or false) | tojson }}, of: {{ (v.forecast_of or (company_key(companies[0]) if companies else "new")) | tojson }} }'>
+  <div class="head"><h3 class="text-lg font-bold">Add an agent output</h3><button type="button" class="btn btn-sm btn-ghost" aria-label="Close" @click="$el.closest('.modal').remove()">&#10005;</button></div>
+  <p class="mute mt-1 mb-4">Only for what an AI agent produced. It goes on your page.</p>
+  <div class="tabs-row mb-4" style="justify-content: flex-start">
+    <button type="button" class="btn btn-sm" :class="how === 'hand' && 'btn-primary'" @click="how = 'hand'">Add it yourself</button>
+    <button type="button" class="btn btn-sm" :class="how === 'auto' && 'btn-primary'" @click="how = 'auto'">Let your agent send it</button>
+  </div>
+
+  <form x-show="how === 'hand'" hx-post="/classes/{{ course.id }}/agent-outputs" hx-encoding="multipart/form-data" hx-target="closest .modal" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+    {% if error %}<div role="alert" class="alert alert-error alert-soft mb-4 text-sm">{{ error }}</div>{% endif %}
+    <div class="join mb-4 flex-wrap">
+      {% for key, label in [("output", "Output"), ("forecast", "Forecast"), ("monitor", "Monitor")] %}
+      <input type="radio" name="pick" value="{{ key }}" aria-label="{{ label }}" class="join-item btn btn-sm" x-model="pick">
+      {% endfor %}
+    </div>
+    <div class="fields">
+      <label>Which agent made it? (required)
+        <select name="agent" class="select select-sm w-full" x-model="agent">
+          {% for a in agents %}<option value="{{ a.name }}">{{ a.name }}</option>{% endfor %}<option value="new">New agent...</option>
+        </select></label>
+      <label x-show="agent === 'new'">The new agent's name<input name="new_agent" value="{{ v.new_agent }}" maxlength="50" class="input input-sm w-full" :required="how === 'hand' && agent === 'new'"></label>
+      <label>Its page on Redang (optional)<input name="redang" value="{{ v.redang }}" placeholder="{{ REDANG }}..." class="input input-sm w-full"></label>
+
+      <label x-show="pick === 'output'">Type<select name="kind" class="select select-sm w-full">{% for key, label in OUTPUT_KINDS.items() %}<option value="{{ key }}" {{ 'selected' if v.kind == key }}>{{ label }}</option>{% endfor %}</select></label>
+      <label x-show="pick === 'output'" class="full">Title<input name="title" value="{{ v.title }}" maxlength="200" class="input input-sm w-full" :required="pick === 'output'"></label>
+      <div x-show="pick === 'output'" class="field full">What it produced: files (up to {{ max_files }}, 5 MB each), text, or both{{ drop.dropzone("files") }}
+        <textarea name="text" rows="3" maxlength="50000" class="textarea w-full" aria-label="What it produced, as text" placeholder="Or paste its text here">{{ v.text }}</textarea></div>
+
+      <label x-show="pick === 'forecast'">Company<input name="company" value="{{ v.company }}" maxlength="120" class="input input-sm w-full" :required="pick === 'forecast'"></label>
+      <label x-show="pick === 'forecast'">Forecast price<input name="price" value="{{ v.price }}" maxlength="80" class="input input-sm w-full" :required="pick === 'forecast'"></label>
+      <label x-show="pick === 'forecast'">Currency<input name="unit" value="{{ v.unit or 'JPY' }}" maxlength="12" class="input input-sm w-full"></label>
+      <label x-show="pick === 'forecast'">Stock code (for the market price)<input name="stock" value="{{ v.stock }}" maxlength="15" placeholder="7203" class="input input-sm w-full"></label>
+      <label x-show="pick === 'forecast'">View<select name="view" class="select select-sm w-full">{% for name in ["", "Overweight", "Neutral", "Underweight"] %}<option value="{{ name }}" {{ 'selected' if v.view == name }}>{{ name or "None" }}</option>{% endfor %}</select></label>
+      <label x-show="pick === 'forecast'">Week<select name="week" class="select select-sm w-full">{% for w in weeks %}<option value="{{ w }}" {{ 'selected' if v.week == w }}>Week {{ w[-2:] | int }}{{ " (this week)" if loop.first }}</option>{% endfor %}</select></label>
+      <label x-show="pick === 'forecast'" class="full">The agent's reason for the change<textarea name="reason" rows="2" maxlength="3000" class="textarea w-full">{{ v.reason }}</textarea></label>
+
+      <label x-show="pick === 'monitor'">Monitor<select name="monitor" class="select select-sm w-full" x-model="monitor">{% for name in monitors %}<option value="{{ name }}" {{ 'selected' if v.monitor == name }}>{{ name }}</option>{% endfor %}<option value="new">New monitor...</option></select></label>
+      <label x-show="pick === 'monitor' && monitor === 'new'">The new monitor's name<input name="new_monitor" value="{{ v.new_monitor }}" maxlength="50" class="input input-sm w-full" :required="pick === 'monitor' && monitor === 'new'"></label>
+      <label x-show="pick === 'monitor'">New value (replaces the old one)<input name="value" value="{{ v.value }}" maxlength="2000" class="input input-sm w-full" :required="pick === 'monitor'"></label>
+      <label x-show="pick === 'monitor'" class="full tick"><input type="checkbox" name="is_forecast" value="true" class="checkbox checkbox-sm" x-model="mine"> This monitor is my forecast: my forecast graph shows its history</label>
+      <div x-show="pick === 'monitor' && mine" class="fields full">{% include "partials/forecast_of.html" %}</div>
+
+      <label x-show="pick !== 'monitor'" class="full">Data points it used, one per line<textarea name="points" rows="3" class="textarea w-full" placeholder="Nikkei 225&#10;Company data: Q3 results briefing">{{ v.points }}</textarea></label>
+    </div>
+    <div class="modal-action"><button type="button" class="btn btn-sm btn-ghost" @click="$el.closest('.modal').remove()">Cancel</button><button type="submit" class="btn btn-sm btn-primary">Add</button></div>
+  </form>
+
+  <div x-show="how === 'auto'" x-cloak class="space-y-4">
+    <p class="text-sm">Give your agent your upload key and one of these. It then adds its own work here, with no form to fill in. All your agents share one key, and each gives its own name.</p>
+    <div class="join" role="group" aria-label="Connector">
+      <button type="button" class="join-item btn btn-sm" :class="form === 'python' && 'btn-primary'" :aria-pressed="form === 'python'" @click="form = 'python'">Python file</button>
+      <button type="button" class="join-item btn btn-sm" :class="form === 'prompt' && 'btn-primary'" :aria-pressed="form === 'prompt'" @click="form = 'prompt'">Prompt</button>
+    </div>
+    <div x-show="form === 'prompt'" class="space-y-2">
+      <p class="mute">For any AI agent that can make web requests. Paste it into the agent's instructions, and set your key as DASHBOARD_UPLOAD_KEY where the agent runs. Don't paste the key into the prompt.</p>
+      <pre class="code prompt" x-ref="prompt" tabindex="0" aria-label="The prompt">{{ prompt }}</pre>
+    </div>
+    <pre class="code" x-ref="commands" x-show="form === 'python'"># Put dashboard_connector.py next to your agent's code, and set:
+#   DASHBOARD_URL={{ site }}
+#   DASHBOARD_UPLOAD_KEY=(your upload key)
+#   DASHBOARD_CLASS={{ course.id }}
+from dashboard_connector import submit_output, submit_forecast, set_monitor
+
+submit_output("report.pdf", title="Q3 margin review",
+              kind="Weekly result", agent="Earnings reader",
+              data_points=["Q3 results", "Nikkei 225"])
+submit_forecast("Sample Foods", 1240, unit="JPY", stock="7203",
+                view="Overweight", agent="Earnings reader")
+set_monitor("Sample Foods fair value", "1,240 JPY",
+            forecast=True, company="Sample Foods", agent="Earnings reader")
+
+# Not on Yahoo Finance? Report its price now, with a title for it:
+submit_forecast("Tokyo office rent", 21500, unit="JPY", agent="Rent scout",
+                reported_price=20800, price_name="Average asking rent per tsubo")</pre>
+    <div class="flex flex-wrap gap-2">
+      <button type="button" class="btn btn-sm" @click="navigator.clipboard.writeText((form === 'prompt' ? $refs.prompt : $refs.commands).textContent); copied = form" x-text="copied === form ? 'Copied' : (form === 'prompt' ? 'Copy the prompt' : 'Copy the commands')">Copy the commands</button>
+      <a class="btn btn-sm" x-show="form === 'python'" href="/dashboard_connector.py" download>Download dashboard_connector.py</a>
+      <a class="btn btn-sm" x-show="form === 'prompt'" href="/classes/{{ course.id }}/dashboard_connector_prompt.md" download>Download the prompt</a>
+      <button type="button" class="btn btn-sm" hx-post="/account/upload-key" hx-target="#upload-key">{{ "View key" if has_key else "Make my key" }}</button>
+      {% if has_key %}<button type="button" class="btn btn-sm" hx-post="/account/upload-key" hx-vals='{"replace": "true"}' hx-target="#upload-key" hx-confirm="Replace your upload key? The old one stops working at once, for all your agents.">Replace key</button>{% endif %}
+    </div>
+    <div id="upload-key" aria-live="polite"></div>
+  </div>
+</div>
+{% endblock %}

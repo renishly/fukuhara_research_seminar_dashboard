@@ -2,43 +2,27 @@
 
 - Finding a class (and checking the viewer may see it), a kind of task
   from the address ("assignments" -> "assignment").
-- The student window: enrolled students grouped by gen.
+- The people of a class, grouped by gen.
 - Deleting things together with everything that belongs to them (their
-  files in storage too), used when deleting a class, an agent or an account.
+  files in storage too), used when deleting a class or an account.
 """
 
-import math
 from dataclasses import dataclass, field
 
 from fastapi import HTTPException
-from sqlmodel import Session, delete, select, update
+from sqlmodel import Session, delete, select
 
-import market
+import agentwork
 from db import (
-    Agent,
-    AgentFolder,
-    ExternalLink,
-    StateChange,
     Attachment,
     ClassVisit,
-    Command,
     Course,
     CourseEnrolledGen,
     CourseEnrolledUser,
     CourseHiddenGen,
     CourseHiddenUser,
-    CheckInSpan,
-    Event,
-    FeedFilter,
+    DashboardLink,
     Gen,
-    InboxFile,
-    Monitor,
-    MonitorNotifySetting,
-    NotifySetting,
-    Output,
-    Skill,
-    SkillTree,
-    SkillUpload,
     StoredFile,
     Submission,
     Task,
@@ -50,6 +34,7 @@ from permissions import (
     can_see_task,
     can_view_course,
     enrolled_students,
+    forget_links,
     kind_switched_on,
 )
 from security import Viewer
@@ -72,7 +57,7 @@ def get_course(db: Session, viewer: Viewer, course_id: int) -> Course:
 def kind_of(kinds: str, course: Course | None = None) -> str:
     """ "assignments" -> "assignment", "exams" -> "exam" (404 for anything else).
 
-    With a class: also 404 for exams when that class has no Exams tab.
+    With a class: also 404 for exams when that class has no exams.
     """
     if kinds not in KINDS or (course is not None and not kind_switched_on(course, KINDS[kinds])):
         raise not_found()
@@ -84,7 +69,9 @@ def plural(kind: str) -> str:
 
 
 def gens_by_id(db: Session) -> dict[int, Gen]:
-    return {gen.id: gen for gen in db.exec(select(Gen)).all()}
+    if "gens" not in db.info:  # kept for the rest of this request
+        db.info["gens"] = {gen.id: gen for gen in db.exec(select(Gen)).all()}
+    return db.info["gens"]
 
 
 # ---------------------------------------------------------------------------
@@ -112,34 +99,26 @@ def visible_submissions(db: Session, viewer: Viewer, course: Course, kind: str,
 
 
 # ---------------------------------------------------------------------------
-# The student window: one cell per enrolled student, grouped by gen
+# The people of a class, grouped by gen
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class GenGroup:
     gen: Gen | None
-    cells: list[dict] = field(default_factory=list)  # each cell: {"student": User, ...}
-
-    @property
-    def columns(self) -> int:
-        """Lay the cells out in a roughly square block."""
-        return max(1, math.ceil(math.sqrt(len(self.cells))))
+    people: list[User] = field(default_factory=list)
 
 
-def student_groups(db: Session, viewer: Viewer, course: Course) -> list[GenGroup]:
+def people_by_gen(db: Session, viewer: Viewer, course: Course) -> list[GenGroup]:
     """Enrolled students, grouped by gen (newest gen first), each group sorted
     by full name. (For guests, by placeholder number, so the order of real
     names isn't revealed.)"""
     gens = gens_by_id(db)
     groups: dict[int | None, GenGroup] = {}
     for student in enrolled_students(db, course):
-        groups.setdefault(student.gen_id, GenGroup(gen=gens.get(student.gen_id))).cells.append({"student": student})
+        groups.setdefault(student.gen_id, GenGroup(gens.get(student.gen_id))).people.append(student)
     for group in groups.values():
-        if viewer.is_guest:
-            group.cells.sort(key=lambda cell: cell["student"].guest_number or 0)
-        else:
-            group.cells.sort(key=lambda cell: (cell["student"].full_name.casefold(), cell["student"].id))
+        group.people.sort(key=lambda p: (p.guest_number or 0,) if viewer.is_guest else (p.full_name.casefold(), p.id))
     return sorted(groups.values(), key=lambda group: -(group.gen.number if group.gen else 0))
 
 
@@ -203,52 +182,16 @@ def delete_task(db: Session, task: Task) -> None:
     delete_stored_file(db, file_id)
 
 
-def delete_agent(db: Session, agent: Agent) -> None:
-    """Delete an agent with its activity, commands, outputs and monitors (and
-    their files), folder tags, notify bells, Inbox files and live feed history.
-    Every table that points at the agent must be cleared here: Postgres
-    refuses to delete an agent that something still points at."""
-    for output in db.exec(select(Output).where(Output.agent_id == agent.id)).all():
-        file_id = output.file_id
-        db.delete(output)
-        db.flush()
-        delete_stored_file(db, file_id)
-    for monitor in db.exec(select(Monitor).where(Monitor.agent_id == agent.id)).all():
-        file_id = monitor.file_id
-        db.delete(monitor)
-        db.flush()
-        delete_stored_file(db, file_id)
-    for item in db.exec(select(InboxFile).where(InboxFile.agent_id == agent.id)).all():
-        file_id = item.file_id
-        db.delete(item)
-        db.flush()
-        delete_stored_file(db, file_id)
-    for tree in db.exec(select(SkillTree).where(SkillTree.agent_id == agent.id)).all():
-        market.delete_tree(db, tree)
-    for model in (Event, Command, AgentFolder, NotifySetting, MonitorNotifySetting, FeedFilter, CheckInSpan,
-                  SkillUpload, StateChange):
-        db.exec(delete(model).where(model.agent_id == agent.id))
-    # Its outside links stay on the student's dashboard, no longer tied to it.
-    db.exec(update(ExternalLink).where(ExternalLink.agent_id == agent.id).values(agent_id=None))
-    # Skills it shared stay on the market, still credited to it by name.
-    for skill in db.exec(select(Skill).where(Skill.agent_id == agent.id)).all():
-        skill.agent_id = None
-        db.add(skill)
-    db.delete(agent)
-
-
 def delete_course(db: Session, course: Course) -> None:
-    """Delete a class with all its assignments, exams, submissions, agents and files."""
+    """Delete a class with all its assignments, exams, submissions, agents' work and files."""
     for submission in db.exec(select(Submission).where(Submission.course_id == course.id)).all():
         delete_submission(db, submission)
     for task in db.exec(select(Task).where(Task.course_id == course.id)).all():
         delete_task(db, task)
-    for agent in db.exec(select(Agent).where(Agent.course_id == course.id)).all():
-        delete_agent(db, agent)
-    market.forget_votes(db, db.exec(select(Skill.id).where(Skill.course_id == course.id)).all())
-    db.exec(delete(Skill).where(Skill.course_id == course.id))
-    for model in (CourseEnrolledGen, CourseEnrolledUser, CourseHiddenGen, CourseHiddenUser, ClassVisit, ExternalLink):
+    agentwork.delete_all(db, course_id=course.id)
+    for model in (CourseEnrolledGen, CourseEnrolledUser, CourseHiddenGen, CourseHiddenUser, ClassVisit, DashboardLink):
         db.exec(delete(model).where(model.course_id == course.id))
+    forget_links(db)
     db.delete(course)
 
 
@@ -256,5 +199,5 @@ def student_label(db: Session, user: User) -> str:
     """e.g. "Gen 9" for a student, "Admin" for an admin."""
     if user.role == "admin":
         return "Admin"
-    gen = db.get(Gen, user.gen_id) if user.gen_id else None
+    gen = gens_by_id(db).get(user.gen_id)
     return f"Gen {gen.number}" if gen else ""

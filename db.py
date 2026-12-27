@@ -7,13 +7,11 @@ The main groups of tables:
   - People:     Gen, User, LoginSession
   - Classes:    Course (a "class"), the four Course...Gen/User link tables,
                 Task (an assignment or exam) and Submission
-  - Files:      StoredFile (the file itself lives in file storage, see storage.py)
-  - Agents:     Agent, Event, Command, Output, Folder, AgentFolder,
-                NotifySetting and InboxFile
-
-Agents and the website never talk directly. An agent writes Events (its
-activity) and Outputs through the API, and reads the Commands (Start, Pause,
-messages) its owner sends from the website.
+  - Files:      StoredFile (the file itself lives in file storage, see
+                storage.py) and Attachment
+  - Agents' work: AgentName, AgentOutput, AgentForecast, AgentMonitor, and
+                MarketPrice. Everything belongs to a member.
+  - The rest:   DashboardLink, ChatMessage, Alumnus, AlumnusContact, SiteNote
 """
 
 import os
@@ -21,7 +19,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from dotenv import load_dotenv
-from sqlalchemy import JSON, Column, Text, UniqueConstraint, false, inspect, text
+from sqlalchemy import JSON, Column, Text, UniqueConstraint, inspect, text
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 
 # Load secrets from the .env file into environment variables. This lives here
@@ -76,6 +74,10 @@ class User(SQLModel, table=True):
     # Other ways this student's name is written (romaji, a nickname...), one
     # per line. Only used to hide names from guests; never shown to others.
     other_names: str | None = None
+    # This member's upload key, which their AI agents send their work with: a
+    # fingerprint (SHA-256) to recognise it, and an encrypted copy for "View key".
+    upload_key_hash: str | None = Field(default=None, index=True)
+    upload_key_encrypted: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -212,74 +214,143 @@ class Submission(SQLModel, table=True):
 
 
 class Attachment(SQLModel, table=True):
-    """One file of an assignment, exam (task_id) or submission (submission_id).
-    Each can have several; position keeps them in the order they were added."""
+    """One file of an assignment or exam (task_id), a submission (submission_id)
+    or an agent's output (output_id). Each can have several; position keeps
+    them in the order they were added."""
 
     id: int | None = Field(default=None, primary_key=True)
     task_id: int | None = Field(default=None, foreign_key="task.id", index=True)
     submission_id: int | None = Field(default=None, foreign_key="submission.id", index=True)
+    output_id: int | None = Field(default=None, foreign_key="agentoutput.id", index=True)
     file_id: int = Field(foreign_key="storedfile.id", unique=True)
     position: int = 0
 
 
 # ---------------------------------------------------------------------------
-# Agents
+# What members' AI agents produced
+#
+# About the agents themselves (skills, tools, runs) is on Redang. This site
+# only keeps what they made, always tied to the member they work for.
 # ---------------------------------------------------------------------------
 
 
-class Agent(SQLModel, table=True):
-    """One AI agent of one student (its owner) in one class."""
+class AgentName(SQLModel, table=True):
+    """An AI agent of one member in one class: only its name and, if the
+    member wants, the address of its page on Redang."""
 
     __table_args__ = (UniqueConstraint("owner_id", "course_id", "name"),)
 
     id: int | None = Field(default=None, primary_key=True)
     owner_id: int = Field(foreign_key="user.id", index=True)
     course_id: int = Field(foreign_key="course.id", index=True)
-    name: str  # unique among this owner's agents in this class; can be renamed
-    description: str | None = None
-    # The agent proves who it is with its own API key, stored twice and never
-    # as plain text: a fingerprint (SHA-256) to recognise it, and an encrypted
-    # copy so "View key" can show it again (see security.py).
-    api_key_hash: str = Field(unique=True, index=True)
-    api_key_encrypted: str | None = None
-    # How often the agent checks in (seconds): as the agent itself says, and as
-    # the owner set it on the agent page. The owner's setting wins; with
-    # neither, the interval is "unspecified" (see agent_tools.agent_state()).
-    check_in_seconds: int | None = None
-    owner_check_in_seconds: int | None = None
-    accepts_messages: bool = False  # set by the agent: accept_messages()
-    accepts_inbox: bool = False  # set by the agent: accept_inbox()
-    paused: bool = False  # set by the owner's Start/Pause buttons
-    last_seen_at: datetime | None = None  # None = never connected
-    check_ins_since: datetime | None = None  # when its check-in history (CheckInSpan) began
-    # The state last written to the live feed (see routes/live_feed.py), and since when.
-    feed_state: str | None = None
-    feed_state_at: datetime | None = None
-    feed_scanned_at: datetime | None = None  # its check-in history is checked for unseen outages up to here
-    # What's pinned to the grid card: one output category OR one monitor (by name).
-    pinned_category: str | None = None
-    pinned_monitor_name: str | None = None
-    # Legacy: an agent used to have a single monitor, stored in these columns.
-    # They are no longer used: at startup, move_legacy_monitors() moves any
-    # such monitor into the Monitor table. (Removing columns needs a migration
-    # tool such as Alembic, so they stay.)
-    monitor_url: str | None = None
-    monitor_file_id: int | None = Field(default=None, foreign_key="storedfile.id")
-    monitor_filename: str | None = None
-    monitor_label: str | None = None
-    monitor_updated_at: datetime | None = None
-    pinned_monitor: bool = False
+    name: str
+    redang_url: str | None = None
+    # From before v2, when every agent had its own key: that key still works
+    # for sending outputs and monitors (routes/old_api.py).
+    old_key_hash: str | None = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utc_now)
 
 
-class CheckInSpan(SQLModel, table=True):
-    """A stretch of time an agent was active: API calls close together are
-    merged into one span (see checkins.py), for the Check-in activity graph."""
+class AgentOutput(SQLModel, table=True):
+    """A report, weekly result or debate an agent produced. Its content is
+    text, files (in Attachment), or both."""
 
     id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", index=True)
-    started_at: datetime
-    ended_at: datetime = Field(index=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    course_id: int = Field(foreign_key="course.id", index=True)
+    agent_id: int = Field(foreign_key="agentname.id", index=True)
+    kind: str  # "report", "weekly" or "debate"
+    title: str
+    content_text: str | None = Field(default=None, sa_column=Column(Text))
+    # Data points it used: {type: [names]} or {type: count} (see datapoints.py)
+    data_points: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class AgentForecast(SQLModel, table=True):
+    """One forecast of one company. The newest one in a week counts for that week."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    course_id: int = Field(foreign_key="course.id", index=True)
+    agent_id: int = Field(foreign_key="agentname.id", index=True)
+    company: str
+    stock: str | None = None  # the stock code, e.g. "7203": the site looks its price up (prices.py)
+    week: str  # "2026-W52"
+    value: float | None = None  # the forecast price...
+    decision: str | None = None  # ...or a decision in words ("Yes")
+    unit: str = ""
+    view: str = ""  # "Overweight", "Neutral", "Underweight" or the agent's own word
+    reason: str | None = Field(default=None, sa_column=Column(Text))  # why it changed
+    # Only for what isn't on Yahoo Finance: its price as the agent reported it,
+    # and what that price is ("Average asking rent").
+    reported_market: float | None = None
+    reported_name: str | None = None
+    evidence: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON))  # [{"title", "url"}]
+    data_points: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class AgentMonitor(SQLModel, table=True):
+    """A named value of one member that is always the newest: sending it again
+    replaces it."""
+
+    __table_args__ = (UniqueConstraint("owner_id", "course_id", "name"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    course_id: int = Field(foreign_key="course.id", index=True)
+    agent_id: int = Field(foreign_key="agentname.id", index=True)
+    name: str
+    value: str = Field(sa_column=Column(Text, nullable=False))  # text, or the file's name
+    file_id: int | None = Field(default=None, foreign_key="storedfile.id")
+    # Marked by the agent or its member as their forecast: at most one per
+    # member and class. `history` is then what the graph of `company` shows.
+    is_forecast: bool = False
+    company: str | None = None
+    stock: str | None = None
+    # The last number of each week: {"2026-W52": [1240.0, "JPY", when it was set]};
+    # then, if the agent reported one, the price to compare with and its title.
+    history: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    updated_at: datetime = Field(default_factory=utc_now)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class MarketPrice(SQLModel, table=True):
+    """A stock's closing price on one day, from Yahoo Finance (prices.py)."""
+
+    symbol: str = Field(primary_key=True)  # e.g. "7203.T"
+    day: date = Field(primary_key=True)
+    close: float
+    currency: str = ""
+    fetched_at: datetime = Field(default_factory=utc_now)
+
+
+class DashboardLink(SQLModel, table=True):
+    """A place outside the site where a member's work lives (their own site, a
+    repository, a document), listed at the bottom of their page in a class."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    course_id: int = Field(foreign_key="course.id", index=True)
+    url: str
+    kind: str  # "site", "artifact", "market", "repo" or "document"
+    label: str
+    access: str  # who can open it, as its owner says: "public", "keio" or "owner"
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class SiteNote(SQLModel, table=True):
+    """A small fact the site remembers about itself, e.g. that the data from
+    before v2 was moved (move_from_v1.py)."""
+
+    key: str = Field(primary_key=True)
+    value: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Chat and OB/OG
+# ---------------------------------------------------------------------------
 
 
 class ChatMessage(SQLModel, table=True):
@@ -325,321 +396,6 @@ class AlumnusContact(SQLModel, table=True):
     at: datetime = Field(default_factory=utc_now)
 
 
-class StateChange(SQLModel, table=True):
-    """One row of the live feed: an agent changed state (went offline, came
-    back, needs attention, recovered, paused...) or brought new data. Only
-    changes are kept, never every check-in (see routes/live_feed.py)."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", index=True)
-    course_id: int = Field(foreign_key="course.id", index=True)
-    at: datetime = Field(index=True)  # when it happened (worked out, not when it was noticed)
-    kind: str  # "state" or "data"
-    state: str  # the state it changed to ("live", "attention", "offline", "paused"); "data" for new data
-    message: str
-
-
-class Event(SQLModel, table=True):
-    """One line of an agent's Activity log."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", index=True)
-    created_at: datetime = Field(default_factory=utc_now)
-    type: str = "log"  # "log", "status", "error", or automatic: "output", "monitor", "delete", "inbox"
-    message: str
-    # JSON needs an explicit column type so it works on both SQLite and Postgres.
-    data: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-
-
-class Command(SQLModel, table=True):
-    """Something the owner sent to one agent: "start", "pause" or "message"."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", index=True)
-    created_at: datetime = Field(default_factory=utc_now)
-    command: str
-    payload: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    status: str = "pending"  # set to "done" by the agent once handled
-
-
-class Output(SQLModel, table=True):
-    """One result an agent chose to share with output(content, category)."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", index=True)
-    created_at: datetime = Field(default_factory=utc_now)
-    category: str = Field(index=True)
-    # What `value` holds: "text", "number", "link", "json" (a list or dict as
-    # text), or "file" (value is then the file's name).
-    kind: str
-    value: str
-    file_id: int | None = Field(default=None, foreign_key="storedfile.id")
-
-
-class Monitor(SQLModel, table=True):
-    """One of an agent's monitors: a named datapoint that is *replaced* each
-    time the agent sends it (set_monitor(content, name)), unlike an output,
-    which is a one-off item that adds to the list.
-
-    Its content is text, a number, a link, a list/dict (as JSON text), a PDF
-    (shown inside the page) or another file, just like an output's.
-    """
-
-    __table_args__ = (UniqueConstraint("agent_id", "name"),)
-
-    id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", index=True)
-    name: str  # 1 to 50 characters, unique per agent
-    # "text", "number", "link", "json", "pdf" or "file" (value is then the file's name)
-    kind: str
-    value: str
-    file_id: int | None = Field(default=None, foreign_key="storedfile.id")
-    updated_at: datetime = Field(default_factory=utc_now)  # when the agent made this value
-    created_at: datetime = Field(default_factory=utc_now)
-
-
-class Folder(SQLModel, table=True):
-    """A folder (tag) a student uses to group their own agents."""
-
-    __table_args__ = (UniqueConstraint("owner_id", "name"),)
-
-    id: int | None = Field(default=None, primary_key=True)
-    owner_id: int = Field(foreign_key="user.id", index=True)
-    name: str
-    created_at: datetime = Field(default_factory=utc_now)
-
-
-class AgentFolder(SQLModel, table=True):
-    """Says "this agent is in this folder"."""
-
-    agent_id: int = Field(foreign_key="agent.id", primary_key=True)
-    folder_id: int = Field(foreign_key="folder.id", primary_key=True)
-
-
-class NotifySetting(SQLModel, table=True):
-    """A member's bell on an output category ("notify me").
-
-    Nothing sends notifications yet; a future Discord bot will read this table.
-    """
-
-    user_id: int = Field(foreign_key="user.id", primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", primary_key=True)
-    category: str = Field(primary_key=True)
-
-
-class MonitorNotifySetting(SQLModel, table=True):
-    """A member's bell on one monitor ("notify me when it changes").
-
-    Like NotifySetting for outputs: stored now, sent by a future Discord bot.
-    """
-
-    user_id: int = Field(foreign_key="user.id", primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", primary_key=True)
-    name: str = Field(primary_key=True)
-
-
-class FeedFilter(SQLModel, table=True):
-    """What a member last chose in an agent's Outputs or Monitors Filter, so
-    the same choices are back the next time they open that agent's page."""
-
-    user_id: int = Field(foreign_key="user.id", primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", primary_key=True)
-    section: str = Field(primary_key=True)  # "outputs" or "monitors"
-    selected: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # the ticked names
-    show_all: bool = False
-    sort: str = "date"
-    order: str = "desc"
-    updated_at: datetime = Field(default_factory=utc_now)
-
-
-class InboxFile(SQLModel, table=True):
-    """A file the owner uploaded for one agent, waiting until the agent takes it."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", index=True)
-    file_id: int = Field(foreign_key="storedfile.id")
-    note: str | None = None
-    created_at: datetime = Field(default_factory=utc_now)
-
-
-# ---------------------------------------------------------------------------
-# The Agent Skills market
-# ---------------------------------------------------------------------------
-
-
-class SkillCategory(SQLModel, table=True):
-    """A category of skills by what they do (e.g. "Data retrieval"), with a
-    description of what skills in it are expected to do. Written by the market
-    organizer (see market.py), which updates them once or twice a day."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    name: str = Field(unique=True)
-    description: str = ""
-    position: int = 0  # the order categories are listed in
-    updated_at: datetime = Field(default_factory=utc_now)
-
-
-class Skill(SQLModel, table=True):
-    """A skill file (Markdown, e.g. "skills.md") shared on the market.
-
-    Posted by a member directly, or by one of their agents through the API;
-    either way it is credited to the member, and also to the agent if an
-    agent posted it. Its identifier is "skill-<id>" (see market.py), and
-    reading it always gives the latest version.
-
-    Built-in skills (builtin set, e.g. "connector") come with the dashboard
-    itself: no class, no owner, always seminar-wide, rewritten at every start
-    (see market.sync_builtin_skills()), and nobody can edit or remove them.
-    """
-
-    id: int | None = Field(default=None, primary_key=True)
-    course_id: int | None = Field(default=None, foreign_key="course.id", index=True)  # the class it was posted in
-    share: str = "class"  # "class": that class only; "seminar": every class's market
-    owner_id: int | None = Field(default=None, foreign_key="user.id", index=True)  # the member it is credited to
-    builtin: str | None = Field(default=None, unique=True)  # e.g. "connector"; None for members' skills
-    agent_id: int | None = Field(default=None, foreign_key="agent.id", index=True)  # set if an agent posted it
-    agent_name: str | None = None  # kept for the credit line, even if the agent is renamed or deleted later
-    name: str
-    summary: str | None = None  # the author's short description
-    content: str = Field(sa_column=Column(Text, nullable=False))
-    version: int = 1  # goes up each time the content is replaced
-    downloads: int = 0
-    # Written by the market organizer:
-    category_id: int | None = Field(default=None, foreign_key="skillcategory.id")
-    specialty: str | None = None  # what sets this skill apart from others in its category
-    organized_version: int | None = None  # which version the organizer last looked at
-    # How its category was chosen: "owner" (set by hand: never changed by the
-    # organizer), "frontmatter", "rules", "ai" or "dependencies"; and how sure.
-    category_source: str | None = None
-    category_confidence: float | None = None
-    # Masuda: "personal" (specific to its owner's company) or "common" (a
-    # candidate others could reuse).
-    # (Database-side defaults too, so older rows copied into a rebuilt table get them.)
-    scope: str = Field(default="personal", sa_column_kwargs={"server_default": "personal"})
-    planned: bool = Field(default=False, sa_column_kwargs={"server_default": false()})  # Hoang Long: "status: planned"
-    created_at: datetime = Field(default_factory=utc_now)
-    updated_at: datetime = Field(default_factory=utc_now)
-
-
-class SkillTree(SQLModel, table=True):
-    """An agent's "skill tree": the big-picture description of where each of
-    its skills (shared on the market or not) fits and is used in the agent.
-    One per agent; uploading again replaces it.
-
-    It has two versions: the AI version (content, Markdown text: required,
-    and the only one the organizer reads) and, optionally, a user-friendly
-    version (a PDF, HTML page or image in file storage), which is what people
-    are shown first."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", unique=True)
-    owner_id: int = Field(foreign_key="user.id", index=True)
-    content: str = Field(sa_column=Column(Text, nullable=False))
-    version: int = 1
-    created_at: datetime = Field(default_factory=utc_now)
-    updated_at: datetime = Field(default_factory=utc_now)  # the AI version's last change
-    view_file_id: int | None = Field(default=None, foreign_key="storedfile.id")
-    view_updated_at: datetime | None = None
-
-
-class SkillVote(SQLModel, table=True):
-    """A member's up (+1) or down (-1) vote on a skill; one per member per skill."""
-
-    __table_args__ = (UniqueConstraint("skill_id", "user_id"),)
-
-    id: int | None = Field(default=None, primary_key=True)
-    skill_id: int = Field(foreign_key="skill.id", index=True)
-    user_id: int = Field(foreign_key="user.id", index=True)
-    value: int  # +1 or -1
-    created_at: datetime = Field(default_factory=utc_now)
-
-
-class SkillSeen(SQLModel, table=True):
-    """Which version of a skill a member last checked (opened). A newer
-    version, or none, shows the skill to them as new / updated."""
-
-    user_id: int = Field(foreign_key="user.id", primary_key=True)
-    skill_id: int = Field(foreign_key="skill.id", primary_key=True)
-    version: int = 1
-
-
-class SkillUpload(SQLModel, table=True):
-    """An agent's skills zip waiting for its owner to check and publish it
-    (Raiyaan's skill sorter): each skill's text and the sorter's suggestions."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    agent_id: int = Field(foreign_key="agent.id", index=True)
-    owner_id: int = Field(foreign_key="user.id")
-    filename: str = ""
-    # [{"name", "description", "content", "category", "confidence", "needs_review", "reason",
-    #   "reusability", "blocked", "warnings", "planned"}]
-    skills: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON))
-    warnings: list[str] = Field(default_factory=list, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=utc_now)
-
-
-class OrganizerRun(SQLModel, table=True):
-    """One run of the market organizer, kept to schedule the next ones (at most
-    two a day, one at 15:00 JST) and to show admins how the last one went."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    jst_date: str = Field(index=True)  # e.g. "2026-10-30", the day in Japan
-    trigger: str  # "3 pm", "morning", "manual" or "github"
-    method: str  # "ai" (OpenRouter) or "rules" (built-in keyword rules)
-    ok: bool = False
-    message: str = ""
-    started_at: datetime = Field(default_factory=utc_now)
-    finished_at: datetime | None = None
-
-
-class DataPointType(SQLModel, table=True):
-    """The type the AI model suggested for one data point name (see
-    datapoint_types.py). Names are kept in lower case; one row per name, shared
-    by every agent that uses it."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    name: str = Field(unique=True, index=True)  # e.g. "rohto share price"
-    suggested: str  # a datapoints.TYPES key, e.g. "market"
-    updated_at: datetime = Field(default_factory=utc_now)
-
-
-class DataPointRun(SQLModel, table=True):
-    """One run of the data point sorter (datapoint_types.py), kept to stay
-    within its share of the daily OpenRouter requests."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    jst_date: str = Field(index=True)  # the day in Japan, e.g. "2026-11-13"
-    method: str  # "ai"
-    ok: bool = False
-    names: int = 0  # how many names were sent
-    message: str = ""
-    started_at: datetime = Field(default_factory=utc_now)
-
-
-class ExternalLink(SQLModel, table=True):
-    """A place outside the dashboard where a student's work lives (their own
-    site, a Claude artifact, a repo...), on their agent dashboard in one class,
-    and optionally tied to one of their agents (see links.py)."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    owner_id: int = Field(foreign_key="user.id", index=True)
-    course_id: int = Field(foreign_key="course.id", index=True)
-    agent_id: int | None = Field(default=None, foreign_key="agent.id", index=True)
-    url: str
-    kind: str  # "site", "artifact", "market", "repo" or "document"
-    label: str  # one line on what's there
-    access: str  # who can open it, set by the owner: "public", "keio" or "owner"
-    # The latest check (links.py): "ok", "login" (answered with a login) or
-    # "failed"; None until first checked. Two failures in a row = Broken.
-    result: str | None = None
-    failures: int = 0
-    note: str = ""  # what the last check found, in words
-    checked_at: datetime | None = None
-    changed_at: datetime | None = None  # when the page says it last changed
-    archived_at: datetime | None = None  # retired by the owner: still listed, in grey
-    created_at: datetime = Field(default_factory=utc_now)
-
-
 # ---------------------------------------------------------------------------
 # Connecting, creating tables, and the first gens
 # ---------------------------------------------------------------------------
@@ -676,24 +432,22 @@ FIRST_GENS = range(1, 13)  # Gen 1 to Gen 12 exist from the very first start
 
 
 def create_db_and_tables(target_engine=None) -> None:
-    """Create missing tables, add missing columns, and make sure Gen 1-12 exist.
+    """Create missing tables, add missing columns, make sure Gen 1-12 exist,
+    and copy over data from before v2 (once).
 
     This only *adds* things. Renaming, removing or changing a column needs a
     migration tool such as Alembic (see the README).
     """
+    from move_from_v1 import move  # here: it imports this file
+
     target_engine = target_engine or engine
     SQLModel.metadata.create_all(target_engine)
-    allow_empty_columns(target_engine)
     add_missing_columns(target_engine)
     enable_row_level_security(target_engine)
     with Session(target_engine) as session:
         seed_gens(session)
-        move_legacy_monitors(session)
         move_legacy_attachments(session)
-        from market import adopt_fixed_categories, sync_builtin_skills  # here: market.py imports this file
-
-        sync_builtin_skills(session)
-        adopt_fixed_categories(session)
+        move(session)
 
 
 def seed_gens(session: Session) -> None:
@@ -702,36 +456,6 @@ def seed_gens(session: Session) -> None:
     for number in FIRST_GENS:
         if number not in existing:
             session.add(Gen(number=number))
-    session.commit()
-
-
-LEGACY_MONITOR_NAME = "Monitor"  # the name a single, older-style monitor gets
-
-
-def move_legacy_monitors(session: Session) -> None:
-    """Move monitors saved the old way (one per agent, in Agent's monitor_*
-    columns) into the Monitor table, and empty those columns. Runs at every
-    start, but only does anything once per agent."""
-    agents = session.exec(select(Agent).where(
-        (Agent.monitor_url.is_not(None)) | (Agent.monitor_file_id.is_not(None)) | (Agent.pinned_monitor == True)  # noqa: E712
-    )).all()
-    for agent in agents:
-        if agent.monitor_url or agent.monitor_file_id:
-            exists = session.exec(select(Monitor).where(
-                Monitor.agent_id == agent.id, Monitor.name == LEGACY_MONITOR_NAME)).first()
-            if exists is None:
-                session.add(Monitor(
-                    agent_id=agent.id, name=LEGACY_MONITOR_NAME,
-                    kind="pdf" if agent.monitor_file_id else "link",
-                    value=(agent.monitor_filename or "monitor.pdf") if agent.monitor_file_id else agent.monitor_url,
-                    file_id=agent.monitor_file_id, updated_at=agent.monitor_updated_at or utc_now(),
-                ))
-        if agent.pinned_monitor:
-            agent.pinned_monitor_name = LEGACY_MONITOR_NAME
-        agent.monitor_url = agent.monitor_file_id = agent.monitor_filename = None
-        agent.monitor_label = agent.monitor_updated_at = None
-        agent.pinned_monitor = False
-        session.add(agent)
     session.commit()
 
 
@@ -794,42 +518,6 @@ def _sql_literal(value) -> str | None:
     if isinstance(value, str):
         return "'" + value.replace("'", "''") + "'"
     return None
-
-
-# Columns that were required in older versions and may now be empty.
-NOW_OPTIONAL = {"skill": ("course_id", "owner_id")}  # built-in skills have neither
-
-
-def allow_empty_columns(target_engine=None) -> list[str]:
-    """Let NOW_OPTIONAL columns of an existing database be empty. Postgres can
-    change that in place; SQLite can't, so the table is rebuilt there (rows
-    copied into a fresh copy). Returns the columns it changed."""
-    target_engine = target_engine or engine
-    inspector = inspect(target_engine)
-    changed = []
-    for table_name, columns in NOW_OPTIONAL.items():
-        if not inspector.has_table(table_name):
-            continue
-        existing = inspector.get_columns(table_name)
-        strict = [c["name"] for c in existing if c["name"] in columns and not c["nullable"]]
-        if not strict:
-            continue
-        with target_engine.begin() as connection:
-            if target_engine.dialect.name == "postgresql":
-                for column in strict:
-                    connection.execute(text(f'ALTER TABLE "{table_name}" ALTER COLUMN "{column}" DROP NOT NULL'))
-            else:
-                names = ", ".join(f'"{c["name"]}"' for c in existing)
-                for index in inspector.get_indexes(table_name):
-                    connection.execute(text(f'DROP INDEX "{index["name"]}"'))
-                connection.execute(text(f'ALTER TABLE "{table_name}" RENAME TO "{table_name}_old"'))
-                SQLModel.metadata.tables[table_name].create(connection)
-                connection.execute(text(f'INSERT INTO "{table_name}" ({names}) SELECT {names} FROM "{table_name}_old"'))
-                connection.execute(text(f'DROP TABLE "{table_name}_old"'))
-        changed += [f"{table_name}.{column}" for column in strict]
-    if changed:
-        print(f"Database: these columns may now be empty: {', '.join(changed)}")
-    return changed
 
 
 def add_missing_columns(target_engine=None) -> list[str]:

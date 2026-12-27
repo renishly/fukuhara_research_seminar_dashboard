@@ -1,18 +1,20 @@
-"""The classes timeline, creating/editing/deleting classes, and the class page.
+"""Home (the classes timeline, your to-do list, what agents made this week),
+creating/editing/deleting classes, and the class page.
 
-The class page has three tabs: Assignments, Exams and Agents. The active tab
-is in the address (?tab=assignments) so it can be linked and survives a
-refresh; switching tabs swaps only the content below the tab buttons (HTMX).
+The class page's tabs: Coursework, Agent outputs, Forecasts and Documents.
+The open tab is in the address (?tab=forecasts) so it can be linked and
+survives a refresh.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Form, Request
 from sqlalchemy import or_
-from sqlmodel import Session, delete, func, select
+from sqlmodel import and_, Session, delete, func, select, update
 
 from db import (
-    Agent,
+    AgentMonitor,
+    AgentOutput,
     ClassVisit,
     Course,
     CourseEnrolledGen,
@@ -33,37 +35,28 @@ from permissions import (
     course_tabs,
     enrolled_gen_ids,
     enrolled_user_ids,
+    forget_links,
     hidden_gen_ids,
     hidden_user_ids,
     is_enrolled,
     visible_courses,
 )
-import datapoints
+import agentwork
 import forecasts
-import market
 import progress
 from uploads import drive_folder_embed
-from routes.agent_tools import ago, states_for
-from routes.live_feed import feed_context, summary, sync_all
-from routes.common import (
-    delete_course,
-    gens_by_id,
-    get_course,
-    kind_of,
-    not_found,
-    student_groups,
-    visible_submissions,
-    visible_tasks,
-)
+from routes.common import delete_course, gens_by_id, get_course, not_found, people_by_gen
 from security import Viewer, checked_admin, current_viewer, password_matches, require_admin
 from timeline import AXIS_HEIGHT, BOX_HEIGHT, DEFAULT_ZOOM, ZOOM_LEVELS, build_timeline, month_number
-from web import JST, clean_line, clean_text, form_error, hx_redirect, poll_reply, render, render_text, today_jst
+from web import JST, clean_line, clean_text, form_error, hx_redirect, render, today_jst
 
 router = APIRouter()
 
 MAX_TITLE = 200
 MAX_COURSE_DESCRIPTION = 5000
-POLL_SECONDS = 15
+NEW_FOR = timedelta(days=7)  # "New from agents this week"
+NEW_SHOWN = 8
+OLD_TABS = {"assignments": "coursework", "exams": "coursework", "agents": "outputs"}  # addresses from before v2
 
 
 # ---------------------------------------------------------------------------
@@ -84,7 +77,7 @@ def classes_with_new_submissions(db: Session, viewer: Viewer, course_ids: list[i
     """
     if not viewer.is_member or not course_ids:
         return set()
-    # Exam submissions only count in classes whose Exams tab is switched on.
+    # Exam submissions only count in classes that have exams.
     newest = db.exec(
         select(Submission.course_id, func.max(Submission.created_at))
         .join(Course, Course.id == Submission.course_id)
@@ -103,16 +96,17 @@ def mark_class_seen(db: Session, viewer: Viewer, course: Course) -> None:
     """Remember that this member has just opened the class (clears its mark)."""
     if not viewer.is_member:
         return
-    visit = db.get(ClassVisit, (viewer.id, course.id)) or ClassVisit(user_id=viewer.id, course_id=course.id)
-    visit.seen_at = utc_now()
-    db.add(visit)
+    now = utc_now()
+    seen = db.exec(update(ClassVisit).where(ClassVisit.user_id == viewer.id, ClassVisit.course_id == course.id)
+                   .values(seen_at=now))
+    if not seen.rowcount:
+        db.add(ClassVisit(user_id=viewer.id, course_id=course.id, seen_at=now))
     db.commit()
 
 
-def timeline_context(db: Session, viewer: Viewer, zoom: int, center: float | None) -> dict:
+def timeline_context(db: Session, viewer: Viewer, courses: list[Course], zoom: int, center: float | None) -> dict:
     """Everything the timeline needs: lane layout from timeline.py, plus each
     class's labels and badges for this viewer."""
-    courses = visible_courses(db, viewer)
     today = today_jst()
     layout = build_timeline([(c.id, c.start_month, c.end_month) for c in courses], today, zoom, center)
     by_id = {course.id: course for course in courses}
@@ -136,11 +130,32 @@ def timeline_context(db: Session, viewer: Viewer, zoom: int, center: float | Non
             "axis_height": AXIS_HEIGHT, "box_height": BOX_HEIGHT}
 
 
+def home_context(db: Session, viewer: Viewer, courses: list[Course]) -> dict:
+    """Under the timeline: the viewer's open tasks in classes still running,
+    and what agents made in the last week (members only)."""
+    context = {}
+    if viewer.is_student:
+        this_month = today_jst().replace(day=1)
+        mine = [c for c in courses if c.end_month >= this_month and is_enrolled(db, viewer, c)]
+        tasks = progress.load_tasks(db, viewer, mine)
+        done = progress.load_submissions(db, viewer, [c.id for c in mine], viewer.id) if tasks else []
+        context |= {"todo": progress.todo_list(tasks, done, viewer.id), "todo_courses": {c.id: c for c in mine}}
+    if viewer.is_member:
+        shown = [c.id for c in courses if c.has_agents]
+        context["new_outputs"] = agentwork.output_lines(
+            db, AgentOutput.course_id.in_(shown), AgentOutput.created_at >= utc_now() - NEW_FOR,
+            limit=NEW_SHOWN, people=True) if shown else []
+        context["outputs_course"] = next((i for i in sorted(shown, reverse=True)), None)
+    return context
+
+
 @router.get("/classes")
 def classes_page(request: Request, zoom: int = DEFAULT_ZOOM, viewer: Viewer = Depends(current_viewer),
                  db: Session = Depends(get_session)):
-    """The first page after signing in: every class the viewer can see, on a timeline."""
-    return render(request, db, viewer, "classes.html", **timeline_context(db, viewer, zoom, None))
+    """Home: every class the viewer can see on a timeline, their to-do list, and this week's agent outputs."""
+    courses = visible_courses(db, viewer)
+    return render(request, db, viewer, "classes.html", **timeline_context(db, viewer, courses, zoom, None),
+                  **home_context(db, viewer, courses))
 
 
 @router.get("/classes/timeline")
@@ -148,7 +163,7 @@ def timeline_fragment(request: Request, zoom: int = DEFAULT_ZOOM, center: float 
                       viewer: Viewer = Depends(current_viewer), db: Session = Depends(get_session)):
     """The timeline again at another zoom level, keeping `center` (a month number) in the middle."""
     return render(request, db, viewer, "partials/timeline.html", oob=True,
-                  **timeline_context(db, viewer, zoom, center))
+                  **timeline_context(db, viewer, visible_courses(db, viewer), zoom, center))
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +223,7 @@ def save_links(db: Session, course: Course, values: dict) -> None:
         db.exec(delete(model).where(model.course_id == course.id))
         for value in values[key]:
             db.add(model(course_id=course.id, **{column: value}))
+    forget_links(db)
 
 
 def read_class_form(db: Session, title, description, start_month, start_year, end_month, end_year,
@@ -345,137 +361,90 @@ def remove_class(course_id: int, password: str = Form(""), viewer: Viewer = Depe
 
 def enrolment_summary(db: Session, course: Course) -> str:
     """e.g. "Gen 9, Gen 10 + 2 students" (or "Nobody enrolled yet")."""
+    gen_ids, user_ids = enrolled_gen_ids(db, course), enrolled_user_ids(db, course)
     gens = gens_by_id(db)
-    gen_ids = enrolled_gen_ids(db, course)
-    numbers = sorted(gens[g].number for g in gen_ids if g in gens)
+    parts = ", ".join(f"Gen {n}" for n in sorted(gens[g].number for g in gen_ids if g in gens))
     # Students enrolled by name who aren't already covered by an enrolled gen.
-    extra = [u for u in enrolled_user_ids(db, course) if db.get(User, u) and db.get(User, u).gen_id not in gen_ids]
-    parts = ", ".join(f"Gen {n}" for n in numbers)
+    extra = db.exec(select(func.count(User.id)).where(User.id.in_(user_ids), or_(
+        User.gen_id.is_(None), User.gen_id.not_in(gen_ids)))).one() if user_ids else 0
     if extra:
-        students = f"{len(extra)} student{'s' if len(extra) != 1 else ''}"
+        students = f"{extra} student{'s' if extra != 1 else ''}"
         parts = f"{parts} + {students}" if parts else students
     return parts or "Nobody enrolled yet"
 
 
-def coursework_window(db: Session, viewer: Viewer, course: Course, kind: str) -> dict:
-    """The bar (latest assignment/exam) and the student window (latest submission per student)."""
-    tasks = visible_tasks(db, viewer, course, kind)
-    latest: dict[int, Submission] = {}
-    for submission in visible_submissions(db, viewer, course, kind):  # newest first
-        latest.setdefault(submission.student_id, submission)
-    groups = student_groups(db, viewer, course)
-    for group in groups:
-        for cell in group.cells:
-            cell["latest"] = latest.get(cell["student"].id)
-    return {"latest_task": tasks[0] if tasks else None, "groups": groups}
-
-
-def agents_window(db: Session, viewer: Viewer, course: Course, refresh: bool = False) -> dict:
-    """The Agents tab: how many of each student's agents in this class are
-    live, out of all of them, and when one last connected."""
-    agents = list(db.exec(select(Agent).where(Agent.course_id == course.id)).all())
-    groups = student_groups(db, viewer, course)
-    now = utc_now()
-    states = states_for(db, agents, now)
-    sync_all(db, agents, states, now)
-    shown = []  # the agents of the students this viewer can see in the window
-    for group in groups:
-        for cell in group.cells:
-            mine = [agent for agent in agents if agent.owner_id == cell["student"].id]
-            shown += mine
-            seen = [agent.last_seen_at for agent in mine if agent.last_seen_at]
-            cell["last_connected"] = max(seen) if seen else None
-            cell["last_connected_ago"] = ago(max(seen), now) if seen else None
-            cell["agent_count"] = len(mine)
-            cell["live_count"] = sum(states[agent.id].key == "live" for agent in mine)
-    context = {"groups": groups, "state_summary": summary(states, [agent.id for agent in shown])}
-    if viewer.is_member:
-        if not refresh:  # the window's own 15-second refresh doesn't show the feed
-            context |= feed_context(db, shown, states, course.id)
+def coursework_tab(db: Session, viewer: Viewer, course: Course) -> dict:
+    """Assignments and exams together: your to-do list and everyone's status."""
+    tasks = progress.load_tasks(db, viewer, [course])
+    submissions = progress.load_submissions(db, viewer, [course.id])
+    people = [person for group in people_by_gen(db, viewer, course) for person in group.people]
+    context = {"tasks": tasks, "rows": progress.status_rows(people, tasks, submissions) if viewer.is_member else [],
+               "gens": gens_by_id(db), "todo_courses": {course.id: course}}
+    if is_enrolled(db, viewer, course) and viewer.is_student:
+        context["todo"] = progress.todo_list(tasks, submissions, viewer.id)
     return context
 
 
-def tab_context(db: Session, viewer: Viewer, course: Course, tab: str, open_skill: int | None = None,
-                refresh: bool = False) -> dict:
+def outputs_tab(db: Session, viewer: Viewer, course: Course) -> dict:
+    """ "Whose agents?": everyone in the class, with how much their agents made and the latest."""
+    amounts: dict[int, dict[str, int]] = {}
+    latest: dict[int, tuple] = {}
+    for owner_id, kind, count in db.exec(
+        select(AgentOutput.owner_id, AgentOutput.kind, func.count(AgentOutput.id))
+        .where(AgentOutput.course_id == course.id).group_by(AgentOutput.owner_id, AgentOutput.kind)
+    ).all():
+        amounts.setdefault(owner_id, {})[kind] = count
+    for owner_id, count in db.exec(select(AgentMonitor.owner_id, func.count(AgentMonitor.id))
+                                   .where(AgentMonitor.course_id == course.id).group_by(AgentMonitor.owner_id)).all():
+        amounts.setdefault(owner_id, {})["monitor"] = count
+    if viewer.is_member:
+        newest = select(AgentOutput.owner_id, func.max(AgentOutput.created_at).label("at")).where(
+            AgentOutput.course_id == course.id).group_by(AgentOutput.owner_id).subquery()
+        for owner_id, title, when in db.exec(
+            select(AgentOutput.owner_id, AgentOutput.title, AgentOutput.created_at).join(newest, and_(
+                newest.c.owner_id == AgentOutput.owner_id, newest.c.at == AgentOutput.created_at))
+            .where(AgentOutput.course_id == course.id)
+        ).all():
+            latest[owner_id] = (title, when)
+    return {"groups": people_by_gen(db, viewer, course), "amounts": amounts, "latest": latest}
+
+
+def forecasts_tab(db: Session, viewer: Viewer, course: Course) -> dict:
+    """Every member's forecasts, week by week, beside the market."""
+    found = forecasts.rows(db, forecasts.load(db, course.id))
+    by_person: dict[int, list] = {}
+    for row in found:
+        by_person.setdefault(row.owner_id, []).append(row)
+    people = [person for group in people_by_gen(db, viewer, course) for person in group.people]
+    return {"people": people, "by_person": by_person, "weeks": forecasts.last_weeks(forecasts.MAX_WEEKS), "rows": found}
+
+
+def tab_context(db: Session, viewer: Viewer, course: Course, tab: str) -> dict:
     """One tab's content (404 for a tab this class doesn't have)."""
-    if tab not in course_tabs(course):
+    tabs = course_tabs(course, viewer)
+    if tab not in tabs:
         raise not_found()
-    context = {"course": course, "tab": tab, "tabs": course_tabs(course), "can_manage": can_manage_classes(viewer),
-               "can_submit": can_submit(db, viewer, course), "poll_seconds": POLL_SECONDS}
-    # The Agent skills tab's blue "!" while this member has new / updated skills to check.
-    # (Not for the 15-second refreshes of the bar and the student window, which don't show it.)
-    context["skills_unseen"] = len(market.unseen(db, viewer, market.market_skills(db, course))) \
-        if viewer.is_member and course.has_agents and not refresh else 0
-    # A student in this class gets "My dashboard" above the Agents tab.
-    context["my_dashboard"] = context["can_submit"] and "agents" in context["tabs"]
-    if tab == "forecasts":  # Jimin's overview: every agent's forecast, this week vs last (members only)
-        if viewer.is_member:
-            agents = list(db.exec(select(Agent).where(Agent.course_id == course.id)).all())
-            owners = {u.id: u for u in db.exec(select(User).where(User.id.in_({a.owner_id for a in agents}))).all()} \
-                if agents else {}
-            students = [cell["student"] for group in student_groups(db, viewer, course) for cell in group.cells]
-            context |= {"forecast_people": forecasts.by_person(db, students, agents), "forecast_owners": owners,
-                        "forecast_states": states_for(db, agents),
-                        "forecast_points": datapoints.breakdowns(db, agents)}
-        return context
-    if tab == "documents":  # the class's shared Google Drive folder (members only)
-        return context | {"documents_embed": drive_folder_embed(course.documents_url) if viewer.is_member else None}
-    if tab == "skills":  # the Agent Skills market (members only)
-        if viewer.is_member:
-            context |= {"skill_categories": market.categories(db), "skill_sorts": market.SORTS,
-                        "organizer_status": market.schedule_message(db), "open_skill": open_skill}
-        return context
-    if tab == "agents":
-        return context | agents_window(db, viewer, course, refresh)
-    kind = kind_of(tab, course)
-    context |= {"kind": kind} | coursework_window(db, viewer, course, kind)
-    # Ngoc's to-do list (students in the class) and submission grid (members).
-    if context["can_submit"]:
-        context["todo"] = progress.todo_list(db, viewer, course, kind)
-    if viewer.is_member:
-        context["grid"] = progress.submission_grid(db, viewer, course, kind)
-    return context
+    context = {"course": course, "tab": tab, "tabs": tabs, "can_manage": can_manage_classes(viewer),
+               "can_submit": can_submit(db, viewer, course)}
+    if tab == "coursework":
+        return context | coursework_tab(db, viewer, course)
+    if tab == "outputs":
+        return context | outputs_tab(db, viewer, course)
+    if tab == "forecasts":
+        return context | forecasts_tab(db, viewer, course)
+    return context | {"documents_embed": drive_folder_embed(course.documents_url)}
 
 
 @router.get("/classes/{course_id}")
-def class_page(request: Request, course_id: int, tab: str | None = None, skill: int | None = None,
-               viewer: Viewer = Depends(current_viewer), db: Session = Depends(get_session)):
+def class_page(request: Request, course_id: int, tab: str | None = None, viewer: Viewer = Depends(current_viewer),
+               db: Session = Depends(get_session)):
     course = get_course(db, viewer, course_id)
+    tab = OLD_TABS.get(tab, tab)
+    if tab not in course_tabs(course, viewer):
+        tab = "coursework"
+    context = tab_context(db, viewer, course, tab)
+    summary = enrolment_summary(db, course)
+    page = render(request, db, viewer, "class.html", summary=summary,
+                  ended=month_number(course.end_month) < month_number(today_jst()), **context)
     mark_class_seen(db, viewer, course)
-    # A class opens on its Agents tab if it has one, else on Assignments.
-    default = "agents" if "agents" in course_tabs(course) else "assignments"
-    tab = tab if tab in course_tabs(course) else default
-    return render(request, db, viewer, "class.html", summary=enrolment_summary(db, course),
-                  ended=month_number(course.end_month) < month_number(today_jst()),
-                  **tab_context(db, viewer, course, tab, open_skill=skill))
-
-
-@router.get("/classes/{course_id}/tab/{tab}")
-def tab_fragment(request: Request, course_id: int, tab: str, viewer: Viewer = Depends(current_viewer),
-                 db: Session = Depends(get_session)):
-    """Just one tab's content (the tab buttons swap it in with HTMX)."""
-    course = get_course(db, viewer, course_id)
-    if tab not in course_tabs(course):
-        tab = "assignments"
-    return render(request, db, viewer, "partials/tab.html", **tab_context(db, viewer, course, tab))
-
-
-@router.get("/classes/{course_id}/bar/{kinds}")
-def bar_fragment(course_id: int, kinds: str, seen: str | None = None,
-                 viewer: Viewer = Depends(current_viewer), db: Session = Depends(get_session)):
-    """The bar again, every 15 seconds (204 when nothing changed)."""
-    course = get_course(db, viewer, course_id)
-    kind_of(kinds, course)  # only Assignments and (if switched on) Exams have a bar
-    content = render_text(db, viewer, "partials/bar.html", **tab_context(db, viewer, course, kinds, refresh=True))
-    return poll_reply(content, seen, f"bar-seen-{kinds}")
-
-
-@router.get("/classes/{course_id}/window/{tab}")
-def window_fragment(course_id: int, tab: str, seen: str | None = None,
-                    viewer: Viewer = Depends(current_viewer), db: Session = Depends(get_session)):
-    """The student window again, every 15 seconds (204 when nothing changed)."""
-    course = get_course(db, viewer, course_id)
-    content = render_text(db, viewer, "partials/student_window.html",
-                          **tab_context(db, viewer, course, tab, refresh=True))
-    return poll_reply(content, seen, f"window-seen-{tab}")
-
+    return page

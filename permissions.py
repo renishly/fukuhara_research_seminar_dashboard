@@ -10,15 +10,19 @@ The rules, in short:
     name). A class they're enrolled in is always visible (enrolment wins).
   - Guests see every class not marked "Hidden from guests", and inside it
     only assignments, exams and submissions ticked "Visible to guests".
-  - Only a submission's or agent's own student can change it.
+  - Only a submission's own student can change it, and only the member whose
+    agent made something can change that.
+  - What agents produced, forecasts and documents are for members only.
 """
 
 from datetime import date
 
+from sqlalchemy import literal, or_, union_all
 from sqlmodel import Session, select
 
 from db import (
-    Agent,
+    AgentMonitor,
+    AgentOutput,
     Attachment,
     Course,
     CourseEnrolledGen,
@@ -26,11 +30,6 @@ from db import (
     CourseHiddenGen,
     CourseHiddenUser,
     Gen,
-    InboxFile,
-    Monitor,
-    Output,
-    Skill,
-    SkillTree,
     StoredFile,
     Submission,
     Task,
@@ -64,22 +63,23 @@ def course_name(course: Course) -> str:
     return (course.title or "").strip() or timespan_label(course)
 
 
-def course_tabs(course: Course) -> list[str]:
-    """The class page's tabs: Assignments always; Exams and Agents if switched
-    on; with Agents, also Agent skills (the skills market) and Forecasts; Documents if the
-    class has a shared Drive folder."""
-    tabs = ["assignments"]
-    if course.has_exams:
-        tabs.append("exams")
+TAB_NAMES = {"coursework": "Coursework", "outputs": "Agent outputs", "forecasts": "Forecasts", "documents": "Documents"}
+
+
+def course_tabs(course: Course, viewer: Viewer) -> list[str]:
+    """The class page's tabs: Coursework always; Agent outputs (and Forecasts,
+    for members) if switched on; Documents (members) if the class has a shared
+    Drive folder."""
+    tabs = ["coursework"]
     if course.has_agents:
-        tabs += ["agents", "skills", "forecasts"]
-    if course.documents_url:
+        tabs += ["outputs", "forecasts"] if viewer.is_member else ["outputs"]
+    if course.documents_url and viewer.is_member:
         tabs.append("documents")
     return tabs
 
 
 def kind_switched_on(course: Course, kind: str) -> bool:
-    """Assignments always exist; exams only in classes with an Exams tab."""
+    """Assignments always exist; exams only in classes that have them."""
     return kind == "assignment" or (kind == "exam" and course.has_exams)
 
 
@@ -92,26 +92,42 @@ def gen_label(gen: Gen | None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _ids(db: Session, column, course_id: int) -> set[int]:
-    """The gen or user ids in one of the four Course... link tables for a class."""
-    table = column.class_
-    return set(db.exec(select(column).where(table.course_id == course_id)).all())
+LINKS = {"enrolled_gen": CourseEnrolledGen.gen_id, "enrolled_user": CourseEnrolledUser.user_id,
+         "hidden_gen": CourseHiddenGen.gen_id, "hidden_user": CourseHiddenUser.user_id}
+
+
+def _links(db: Session) -> dict[tuple[str, int], set[int]]:
+    """Who is enrolled in and hidden from every class: {(link, class id): ids}.
+    One lookup for all four tables, kept for the rest of this request."""
+    if "course_links" not in db.info:
+        found: dict[tuple[str, int], set[int]] = {}
+        parts = [select(literal(name).label("link"), column.class_.course_id.label("course_id"), column.label("who"))
+                 for name, column in LINKS.items()]
+        for name, course_id, who in db.exec(union_all(*parts)).all():
+            found.setdefault((name, course_id), set()).add(who)
+        db.info["course_links"] = found
+    return db.info["course_links"]
+
+
+def forget_links(db: Session) -> None:
+    """Call after changing who is enrolled or hidden."""
+    db.info.pop("course_links", None)
 
 
 def enrolled_gen_ids(db: Session, course: Course) -> set[int]:
-    return _ids(db, CourseEnrolledGen.gen_id, course.id)
+    return _links(db).get(("enrolled_gen", course.id), set())
 
 
 def enrolled_user_ids(db: Session, course: Course) -> set[int]:
-    return _ids(db, CourseEnrolledUser.user_id, course.id)
+    return _links(db).get(("enrolled_user", course.id), set())
 
 
 def hidden_gen_ids(db: Session, course: Course) -> set[int]:
-    return _ids(db, CourseHiddenGen.gen_id, course.id)
+    return _links(db).get(("hidden_gen", course.id), set())
 
 
 def hidden_user_ids(db: Session, course: Course) -> set[int]:
-    return _ids(db, CourseHiddenUser.user_id, course.id)
+    return _links(db).get(("hidden_user", course.id), set())
 
 
 def student_is_enrolled(db: Session, student: User, course: Course) -> bool:
@@ -148,8 +164,8 @@ def visible_courses(db: Session, viewer: Viewer) -> list[Course]:
 def enrolled_students(db: Session, course: Course) -> list[User]:
     """Every student enrolled in a class (by gen or by name)."""
     gen_ids, user_ids = enrolled_gen_ids(db, course), enrolled_user_ids(db, course)
-    students = db.exec(select(User).where(User.role == "student")).all()
-    return [s for s in students if s.gen_id in gen_ids or s.id in user_ids]
+    return list(db.exec(select(User).where(User.role == "student", or_(User.gen_id.in_(gen_ids),
+                                                                       User.id.in_(user_ids)))).all())
 
 
 def can_manage_classes(viewer: Viewer) -> bool:
@@ -158,7 +174,7 @@ def can_manage_classes(viewer: Viewer) -> bool:
 
 
 def can_submit(db: Session, viewer: Viewer, course: Course) -> bool:
-    """Enrolled students make submissions and agents in a class."""
+    """Enrolled students submit coursework, and add what their agents made."""
     return viewer.is_student and student_is_enrolled(db, viewer.user, course)
 
 
@@ -188,21 +204,24 @@ def can_delete_submission(viewer: Viewer, submission: Submission) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Agents
+# What agents produced
 # ---------------------------------------------------------------------------
 
 
-def owns_agent(viewer: Viewer, agent: Agent) -> bool:
-    """Only the student who created an agent can change or control it."""
-    return viewer.is_student and viewer.id == agent.owner_id
-
-
-def can_view_agent_page(db: Session, viewer: Viewer, agent: Agent) -> bool:
-    """Members who can view the class see agent pages (read-only unless theirs).
-    Guests only see the agent grid, never agent pages."""
-    course = db.get(Course, agent.course_id)
+def can_see_agent_work(db: Session, viewer: Viewer, course: Course | None) -> bool:
+    """Members who can view the class. Guests only see who has how much."""
     return (viewer.is_member and course is not None and course.has_agents
             and can_view_course(db, viewer, course))
+
+
+def can_change_agent_work(viewer: Viewer, item) -> bool:
+    """Only the member whose agent it is can change it."""
+    return viewer.is_student and viewer.id == item.owner_id
+
+
+def can_delete_agent_work(viewer: Viewer, item) -> bool:
+    """Its member, or an admin (moderation)."""
+    return can_change_agent_work(viewer, item) or viewer.is_admin
 
 
 # ---------------------------------------------------------------------------
@@ -226,52 +245,11 @@ def can_download_file(db: Session, viewer: Viewer, stored: StoredFile) -> bool:
         submission = db.get(Submission, attachment.submission_id) if attachment.submission_id else None
         if submission is not None:
             return course_ok(submission.course_id, submission.kind) and can_see_submission(viewer, submission)
-        return False
+        output = db.get(AgentOutput, attachment.output_id) if attachment.output_id else None
+        return output is not None and can_see_agent_work(db, viewer, db.get(Course, output.course_id))
 
-    task = db.exec(select(Task).where(Task.file_id == stored.id)).first()
-    if task is not None:
-        return course_ok(task.course_id, task.kind) and can_see_task(viewer, task)
-
-    submission = db.exec(select(Submission).where(Submission.file_id == stored.id)).first()
-    if submission is not None:
-        return course_ok(submission.course_id, submission.kind) and can_see_submission(viewer, submission)
-
-    output = db.exec(select(Output).where(Output.file_id == stored.id)).first()
-    if output is not None:
-        agent = db.get(Agent, output.agent_id)
-        return agent is not None and can_view_agent_page(db, viewer, agent)
-
-    monitor = db.exec(select(Monitor).where(Monitor.file_id == stored.id)).first()
+    monitor = db.exec(select(AgentMonitor).where(AgentMonitor.file_id == stored.id)).first()
     if monitor is not None:
-        agent = db.get(Agent, monitor.agent_id)
-        return agent is not None and can_view_agent_page(db, viewer, agent)
-
-    inbox = db.exec(select(InboxFile).where(InboxFile.file_id == stored.id)).first()
-    if inbox is not None:
-        agent = db.get(Agent, inbox.agent_id)
-        return agent is not None and owns_agent(viewer, agent)
-
-    tree = db.exec(select(SkillTree).where(SkillTree.view_file_id == stored.id)).first()
-    if tree is not None:
-        return can_see_tree(db, viewer, tree.agent_id)
+        return can_see_agent_work(db, viewer, db.get(Course, monitor.course_id))
 
     return False  # not attached to anything: nobody
-
-
-# ---------------------------------------------------------------------------
-# Skill trees (the Agent Skills market, see market.py)
-# ---------------------------------------------------------------------------
-
-
-def can_see_tree(db: Session, viewer: Viewer, agent_id: int | None) -> bool:
-    """May this viewer see this agent's skill tree? Members only: those who can
-    see the agent's class, or anyone if the agent shared a skill with the whole seminar."""
-    if agent_id is None or not viewer.is_member:
-        return False
-    agent = db.get(Agent, agent_id)
-    if agent is None:
-        return False
-    if db.exec(select(Skill).where(Skill.agent_id == agent_id, Skill.share == "seminar")).first() is not None:
-        return True
-    course = db.get(Course, agent.course_id)
-    return course is not None and can_view_course(db, viewer, course)

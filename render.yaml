@@ -30,11 +30,9 @@ services:
         sync: false
       - key: STUDENT_REGISTRATION_KEY  # change it each year
         sync: false
-      - key: KEY_ENCRYPTION_SECRET  # a Fernet key; encrypts agents' API keys
+      - key: KEY_ENCRYPTION_SECRET  # a Fernet key; encrypts members' upload keys
         sync: false
-      - key: OPENROUTER_API_KEY  # optional: the skills market's AI organizer (without it: keyword rules)
+      - key: OPENROUTER_API_KEY  # optional: the chat's AI (without it: links only)
         sync: false
       - key: OPENROUTER_MODEL  # optional; openrouter/free picks an available free model
         value: openrouter/free
-      - key: ORGANIZER_TOKEN  # lets the daily GitHub timer start the organizer (same value as its secret)
-        sync: false

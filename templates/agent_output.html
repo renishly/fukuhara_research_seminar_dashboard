@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% import "partials/macros.html" as m with context %}
+{% import "partials/breadcrumbs.html" as nav %}
+{% import "partials/content.html" as content %}
+{% block title %}{{ output.title }}{% endblock %}
+{% block order %}13.5{% endblock %}
+{% block content %}
+{# One thing an agent produced: its text and/or files, and the data it used. #}
+<main class="wrap">
+  <header class="space-y-2">
+    {{ nav.crumbs([(course_name(course), "/classes/%d?tab=outputs" % course.id), (person.full_name, "/classes/%d/people/%d" % (course.id, person.id)), (OUTPUT_KINDS[output.kind], none)]) }}
+    <div class="head">
+      <div class="who">{{ m.type_icon(output.kind) }}<div><h1 class="text-2xl font-bold break-words">{{ output.title }}</h1>
+        <p class="mute">{{ OUTPUT_KINDS[output.kind] }} &middot; {{ output.created_at | jst }} &middot; Agent: {{ m.agent(agent) }}</p></div></div>
+      {% if can_delete %}<button type="button" class="btn btn-sm btn-error btn-outline" hx-post="/agent-outputs/{{ output.id }}/delete" hx-target="#toasts" hx-swap="beforeend" hx-confirm="Delete this output and its files? This can't be undone.">Delete</button>{% endif %}
+    </div>
+  </header>
+  {% call m.card("What it produced") %}
+  {% if whole_link %}<p><a class="link break-all" href="{{ whole_link }}" target="_blank" rel="noopener noreferrer nofollow">{{ whole_link }}</a></p>
+  {% elif output.content_text %}{{ content.show(output, [], mask) }}{% endif %}
+  {% if files %}{{ content.show({"content_text": none}, files, mask) }}{% endif %}
+  {% endcall %}
+  {% if output.data_points %}{% call m.card("Where its data came from") %}{{ m.data_pie(data_parts(output.data_points)) }}{% include "partials/data_names.html" %}{% endcall %}{% endif %}
+</main>
+{% endblock %}

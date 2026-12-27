@@ -1,0 +1,29 @@
+{# A to-do list (progress.todo_list): what's left, soonest first, then what's
+   done. todo_courses: {id: class} (the class is named when there's several). #}
+{% if not todo.open and not todo.done %}<p class="mute">Nothing posted yet.</p>
+{% elif not todo.open %}<p class="mute">All done. Nothing is waiting for you.</p>{% endif %}
+{% if todo.open %}
+<ul class="space-y-1.5">
+  {% for item in todo.open %}{% set t = item.task %}{% set kinds = t.kind ~ "s" %}
+  <li class="todo-row todo-row-{{ item.urgency }}" data-kind="{{ t.kind }}">
+    <span class="min-w-0"><a class="link font-semibold break-words" href="/classes/{{ t.course_id }}/{{ kinds }}#task-{{ t.id }}">{{ t.title }}</a>
+      {%- if todo_courses | length > 1 %}<span class="mute block">{{ course_name(todo_courses[t.course_id]) }}</span>{% endif %}</span>
+    <span class="mute">Due {{ t.due_at | day }} {{ t.due_at | clock }}</span>
+    <span class="text-xs font-semibold {{ 'text-error' if item.urgency == 'overdue' }}">{{ t.due_at | relative }}</span>
+    <button type="button" class="btn btn-primary btn-xs" hx-get="/classes/{{ t.course_id }}/{{ kinds }}/submissions/new?task={{ t.id }}" hx-target="#modal">Submit</button>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if todo.done %}
+<details>
+  <summary class="cursor-pointer text-xs font-bold">Done ({{ todo.done | length }})</summary>
+  <ul class="space-y-1.5 pt-1.5">
+    {% for item in todo.done %}{% set t = item.task %}
+    <li class="todo-row" data-kind="{{ t.kind }}"><a class="link min-w-0 break-words" href="/classes/{{ t.course_id }}/{{ t.kind }}s#task-{{ t.id }}">{{ t.title }}</a>
+      <span class="mute">Was due {{ t.due_at | day }}</span>
+      <span class="badge badge-sm sub-{{ item.status }}">{{ "Submitted late" if item.status == "late" else "Submitted" }}</span><span></span></li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}

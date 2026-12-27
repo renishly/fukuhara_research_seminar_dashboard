@@ -1,13 +1,17 @@
-"""Jimin's standard forecasts: agents send them weekly; a class overview and an agent tab show them."""
+"""Forecasts week by week, market prices by stock code, and data points."""
 
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from sqlmodel import Session, select
 
-from conftest import api
-from db import Output, utc_now
-from forecasts import parse, weekly
+import charts
+import datapoints
+import forecasts
+import prices
+from db import AgentForecast, AgentName, MarketPrice, utc_now
+
+NOW = datetime(2026, 12, 25, 9, 0, tzinfo=timezone.utc)  # Friday 18:00 in Japan, week 52
 
 
 @pytest.fixture
@@ -20,77 +24,217 @@ def taro(make_person):
     return make_person("student", "taro", "Yamada Taro", gen=9)
 
 
-def send(client, name, **content):
-    body = {"target": "Mitsui Fudosan (8801)", "value": 1205, "unit": "JPY"} | content
-    return client.post("/api/outputs", json={"category": "Forecast", "content": body}, headers=api(name))
-
-
-def test_one_forecast_per_week_newest_counts_and_bad_ones_are_ignored(engine, client, taro, course, create_agent):
-    agent = create_agent(taro, course, "mitsui")
-    send(client, "mitsui", week="2026-W45", value=1286)
-    send(client, "mitsui", week="2026-W46", value=1300)
-    send(client, "mitsui", week="2026-W46", value=1205, view="Underweight", market=1470,
-         why_changed="Fama-French cost of equity rose", evidence=[{"title": "Peers", "url": "https://example.com/p"},
-                                                                 {"title": "Bad link", "url": "javascript:alert(1)"}])
-    send(client, "mitsui", week="2026-W46", value=[1, 2])  # a list isn't a forecast: ignored
-    client.post("/api/outputs", json={"category": "Forecast", "content": "just text"}, headers=api("mitsui"))  # ignored
+@pytest.fixture
+def forecast(engine, taro, course):
+    """forecast(week, value, **more): one saved forecast of Taro's agent."""
     with Session(engine) as db:
-        weeks = weekly(db, [agent])[agent]
-    assert [(f.week, f.value) for f in weeks] == [("2026-W46", 1205.0), ("2026-W45", 1286.0)]
-    this = weeks[0]
-    assert this.view == "Underweight" and round(this.vs_market, 1) == -18.0
-    assert this.evidence == [("Peers", "https://example.com/p"), ("Bad link", None)]  # unsafe links dropped
-    assert this.week_label == "Week of Nov 9, 2026"
+        agent = AgentName(owner_id=taro.id, course_id=course, name="Reader")
+        db.add(agent)
+        db.commit()
+        agent_id = agent.id
+
+    def make(week, value, company="Toyota", stock="7203", unit="JPY", **more):
+        monday = forecasts.monday_of(week)
+        when = datetime(monday.year, monday.month, monday.day, 3, tzinfo=timezone.utc) + timedelta(days=2)
+        with Session(engine) as db:
+            db.add(AgentForecast(owner_id=taro.id, course_id=course, agent_id=agent_id, company=company, stock=stock,
+                                 week=week, value=value, unit=unit, **({"created_at": when} | more)))
+            db.commit()
+
+    return make
 
 
-def test_class_overview_and_agent_tab(engine, client, taro, make_person, guest, course, create_agent):
-    hanako = make_person("student", "hanako", gen=9)
-    agent = create_agent(taro, course, "mitsui")
-    create_agent(taro, course, "quiet")  # sends no forecasts: not listed, no tab
-    send(client, "mitsui", week="2026-W45", value=1286)
-    send(client, "mitsui", week="2026-W46", value=1205, view="Underweight", why_changed="Cost of equity rose")
-    tab = hanako.get(f"/classes/{course}", params={"tab": "forecasts"}).text
-    assert "Mitsui Fudosan (8801)" in tab and "1,205" in tab and "1,286" in tab
-    assert "▼" in tab and "-81" in tab and "(-6.3%)" in tab and "quiet" not in tab
-    # Per person: Hanako has no forecasting agents.
-    assert ">No forecast<" in tab and tab.count("<tbody>") == 2
-    assert f'href="/agents/{agent}#forecast"' in tab
-    page = hanako.get(f"/agents/{agent}").text
-    assert "Forecast</button>" in page and "Why it changed" in page and "Cost of equity rose" in page
-    quiet_page = hanako.get(f"/agents/{agent + 1}").text
-    assert "Forecast</button>" not in quiet_page
-    assert "forecasts" not in guest.get(f"/classes/{course}").text.split('role="tablist"')[1].split("</div>")[0]
-
-
-def test_a_person_with_several_forecasting_agents_gets_a_line_each(client, taro, course, create_agent):
-    create_agent(taro, course, "mitsui")
-    create_agent(taro, course, "mufg")
-    send(client, "mitsui", week="2026-W46", value=1205)
-    send(client, "mufg", target="MUFG (8306)", week="2026-W46", value=3517)
-    tab = taro.get(f"/classes/{course}", params={"tab": "forecasts"}).text
-    assert 'rowspan="2"' in tab and "2 forecasts" in tab and "Mitsui Fudosan (8801)" in tab and "MUFG (8306)" in tab
-    assert ">You" in tab
-
-
-def test_a_decision_forecast_shows_the_decision_and_whether_it_changed(engine, client, taro, course, create_agent):
-    agent = create_agent(taro, course, "spacex")
-    target = "Will SpaceX top $3T by 31 Dec?"
-    send(client, "spacex", target=target, week="2026-W45", value="YES", unit="")
-    send(client, "spacex", target=target, week="2026-W46", value="NO", unit="", market=0.26)
+def rows(engine, course, now=NOW, weeks=8):
     with Session(engine) as db:
-        weeks = weekly(db, [agent])[agent]
-    assert [f.value for f in weeks] == ["NO", "YES"] and weeks[0].vs_market is None
-    tab = taro.get(f"/classes/{course}", params={"tab": "forecasts"}).text
-    assert ">NO<" in tab and ">YES<" in tab and "changed</span>" in tab and "from YES" in tab
-    page = taro.get(f"/agents/{agent}").text
-    assert ">NO <" in page or ">NO" in page
-    send(client, "spacex", target=target, week="2026-W47", value=True)
-    with Session(engine) as db:
-        assert weekly(db, [agent])[agent][0].value == "Yes"
+        return forecasts.rows(db, forecasts.load(db, course), weeks, now)
 
 
-def test_numbers_sent_as_text_still_count_as_numbers(engine, client, taro, course, create_agent):
-    agent = create_agent(taro, course, "mitsui")
-    send(client, "mitsui", week="2026-W46", value="1,205")
+# --- Weeks and values -------------------------------------------------------------------
+
+
+def test_weeks_change_on_monday_in_japan():
+    sunday_night = datetime(2026, 12, 27, 14, 59, tzinfo=timezone.utc)
+    assert forecasts.week_of(sunday_night) == "2026-W52" and forecasts.week_of(sunday_night + timedelta(minutes=1)) == "2026-W53"
+    assert forecasts.week_before("2027-W01") == "2026-W53"
+    assert forecasts.monday_of("2026-W99") is None and forecasts.monday_of("last week") is None
+    assert forecasts.last_weeks(4, NOW) == ["2026-W49", "2026-W50", "2026-W51", "2026-W52"]
+
+
+def test_reading_values():
+    assert forecasts.read_value("¥1,240") == (1240, None) and forecasts.read_value(3.5) == (3.5, None)
+    assert forecasts.read_value("Yes") == (None, "Yes") and forecasts.read_value(" ") == (None, None)
+    for bad in (True, float("nan"), float("inf")):
+        assert forecasts.read_value(bad)[0] is None
+
+
+def test_reading_a_monitors_amount():
+    read = forecasts.read_amount
+    assert read("1,240 JPY") == (1240, "JPY") and read("¥1,240") == (1240, "JPY") and read("1240円") == (1240, "JPY")
+    assert read("US$ 12.5 (base case)") == (12.5, "USD") and read("-18%") == (-18, "%") and read("3 open questions") == (3, "")
+    assert read(3900) == (3900, "") and [read(bad) for bad in ("fine", "", None, "1.5M", "5:30", "Q3")] == [None] * 6
+
+
+# --- Rows ------------------------------------------------------------------------------
+
+
+def test_a_row_compares_with_last_week_and_todays_market(engine, course, forecast, market):
+    market["7203.T"] = ("JPY", {date(2026, 12, 16): 1000.0, date(2026, 12, 23): 1050.0, date(2026, 12, 25): 1100.0})
+    forecast("2026-W51", 1200)
+    forecast("2026-W52", 1210)
+    forecast("2026-W52", 1210 + 22, created_at=NOW - timedelta(hours=5))  # sent again: the newest counts
+    row = rows(engine, course)[0]
+    assert [p.value for p in row.points[-3:]] == [None, 1200, 1232]
+    assert row.change["amount"] == 32 and round(row.change["percent"], 1) == 2.7
+    assert row.today == 1100 and row.today_day == date(2026, 12, 25) and round(row.gap) == 12
+    assert row.points[-2].market == 1000  # the close of the day it was sent
+
+
+def test_a_row_without_this_weeks_forecast_has_no_change_or_gap(engine, course, forecast, market):
+    market["7203.T"] = ("JPY", {date(2026, 12, 25): 1100.0})
+    forecast("2026-W50", 1200)
+    row = rows(engine, course)[0]
+    assert not row.current and row.change is None and row.gap is None and row.today == 1100
+
+
+def test_old_forecasts_drop_out_of_the_table(engine, course, forecast):
+    forecast("2026-W49", 1)
+    assert len(rows(engine, course)) == 1
+    assert rows(engine, course, NOW + timedelta(weeks=9)) == []
+
+
+def test_what_isnt_on_yahoo_uses_the_agents_own_price_and_title(engine, taro, course, forecast):
+    forecast("2026-W51", 480, company="Office rent", stock=None, reported_market=390, reported_name="Old title")
+    forecast("2026-W52", 500, company="Office rent", stock=None, reported_market=400, reported_name="Average <rent>")
+    row = rows(engine, course)[0]
+    assert row.reported and row.today == 400 and round(row.gap) == 25 and row.price_name == "Average <rent>"
+    assert [p.market for p in row.points[-2:]] == [390, 400] and row.today_day == date(2026, 12, 23)
+    forecast(forecasts.week_of(utc_now()), 510, company="Office rent", stock=None, reported_market=410,
+             reported_name="Average <rent>", created_at=utc_now())
+    for url in (f"/classes/{course}?tab=forecasts", f"/classes/{course}/people/{taro.id}", "/forecasts/1"):
+        page = taro.get(url).text
+        assert "Average &lt;rent&gt;" in page and "<rent>" not in page and "eported by" in page, url
+        assert "tab=forecasts" in url or "Market price" not in page  # the title takes its place
+
+
+def test_yahoos_price_always_wins(engine, course, forecast, market):
+    market["7203.T"] = ("USD", {date(2026, 12, 25): 25.0})
+    forecast("2026-W52", 500, reported_market=1, reported_name="Mine")
+    row = rows(engine, course)[0]  # another currency: not compared, but not the agent's price either
+    assert not row.reported and row.today is None and row.points[-1].market is None and row.note
+
+
+def test_other_currencies_are_not_compared(engine, course, forecast, market):
+    market["AAPL"] = ("USD", {date(2026, 12, 24): 200.0})
+    forecast("2026-W52", 30000, company="Apple", stock="AAPL", unit="JPY")
+    row = rows(engine, course)[0]
+    assert row.today is None and row.gap is None and "USD" in row.note
+
+
+def test_pages_with_forecasts(engine, taro, admin, course, forecast, market):
+    week = forecasts.week_of(utc_now())
+    market["7203.T"] = ("JPY", {utc_now().date(): 3540.0})
+    forecast(week, 3900, created_at=utc_now(), view="Overweight", reason="Strong yen", data_points={"market": ["Nikkei 225"]},
+             evidence=[{"title": "Briefing", "url": "https://example.com/b"}])
+    forecast(week, None, company="Deal", stock=None, decision="Yes", unit="", created_at=utc_now())
+    for url in (f"/classes/{course}?tab=forecasts", f"/classes/{course}/people/{taro.id}", "/forecasts/1", "/forecasts/2"):
+        assert taro.get(url).status_code == 200, url
+    table = taro.get(f"/classes/{course}?tab=forecasts").text
+    assert "3,900" in table and "3,540" in table and "+10%" in table and "Yahoo Finance" in table
+    one = taro.get("/forecasts/1").text
+    assert "Strong yen" in one and "https://example.com/b" in one and "Nikkei 225" in one
+    assert admin.post("/forecasts/1/delete").status_code == 200 and taro.get("/forecasts/1").status_code == 404
+
+
+# --- Market prices -----------------------------------------------------------------------
+
+
+def test_stock_codes():
+    assert prices.clean_stock(" 7203.t ") == "7203" and prices.symbol_of("7203") == "7203.T"
+    assert prices.symbol_of("130A") == "130A.T" and prices.symbol_of("AAPL") == "AAPL"
+    for bad in ("", "no such stock", "../../x", "7203?x=1", "a/b"):
+        assert prices.clean_stock(bad) is None
+
+
+def test_prices_are_fetched_once_per_close(engine, monkeypatch, market):
+    asked = []
+    market["7203.T"] = ("JPY", {date(2026, 12, 24): 3500.0, date(2026, 12, 25): 3540.0})
+    answer = prices.fetch
+    monkeypatch.setattr(prices, "fetch", lambda symbol: asked.append(symbol) or answer(symbol))
     with Session(engine) as db:
-        assert weekly(db, [agent])[agent][0].value == 1205.0
+        assert prices.histories(db, ["7203", None, "7203"])["7203"].latest == 3540
+    with Session(engine) as db:
+        assert prices.histories(db, ["7203"])["7203"].on(date(2026, 12, 24)) == 3500
+        assert asked == ["7203.T"]
+        for row in db.exec(select(MarketPrice)).all():  # as if it was last asked last week
+            row.fetched_at = utc_now() - timedelta(days=7)
+            db.add(row)
+        db.commit()
+        prices.histories(db, ["7203"])
+    assert asked == ["7203.T"] * 2
+
+
+def test_when_the_market_closes():
+    close = lambda *when: prices.last_close_time(datetime(*when, tzinfo=prices.JST)).astimezone(prices.JST)  # noqa: E731
+    assert close(2026, 12, 25, 15, 59).date() == date(2026, 12, 24)
+    assert close(2026, 12, 25, 16, 0).date() == date(2026, 12, 25)
+    assert close(2026, 12, 28, 9, 0).date() == date(2026, 12, 25)  # Monday morning: Friday's
+
+
+def test_if_yahoo_is_down_the_last_price_stays(engine, monkeypatch, market):
+    with Session(engine) as db:
+        db.add(MarketPrice(symbol="7203.T", day=date(2026, 12, 1), close=3000, currency="JPY",
+                           fetched_at=utc_now() - timedelta(days=20)))
+        db.commit()
+        asked = []
+
+        def fail(symbol):
+            asked.append(symbol)
+            raise ConnectionError
+
+        monkeypatch.setattr(prices, "fetch", fail)
+        for _ in range(3):
+            history = prices.histories(db, ["7203", "9999"])
+            assert history["7203"].latest == 3000 and history["7203"].latest_day == date(2026, 12, 1)
+            assert "9999" not in history
+    assert sorted(asked) == ["7203.T", "9999.T"]  # and it isn't asked again straight away
+
+
+def test_reading_yahoos_answer(monkeypatch):
+    monkeypatch.undo()  # the real fetch(), with a pretend reply
+    stamp = lambda day: int(datetime(2026, 12, day, 0, 0, tzinfo=timezone.utc).timestamp())  # noqa: E731
+    seen = {}
+
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"chart": {"result": [{"meta": {"currency": "JPY", "gmtoffset": 32400}, "timestamp": [stamp(24), stamp(25)],
+                                          "indicators": {"quote": [{"close": [None, 3540.12345]}]}}]}}
+
+    def get(url, **rest):
+        seen.update(rest, url=url)
+        return Reply()
+
+    monkeypatch.setattr(prices.requests, "get", get)
+    assert prices.fetch("7203.T") == ("JPY", {date(2026, 12, 25): 3540.1235})
+    assert seen["url"].endswith("/7203.T") and seen["timeout"]
+
+
+# --- Drawing, and data points ---------------------------------------------------------------
+
+
+def test_bars_and_pies():
+    up, down, far = charts.bar(2.5, 5), charts.bar(-2.5, 5), charts.bar(500, 5)
+    assert up != down and far["width"] == charts.bar(5, 5)["width"]  # never longer than the edge
+    whole = charts.pie([{"label": "a", "count": 3, "colour": "#000"}])
+    assert whole and charts.pie([]) is not None
+
+
+def test_data_points_are_filed_by_type():
+    assert datapoints.clean(["Nikkei 225", "Q3 results", "Company data: Plant visit"]) == {
+        "market": ["Nikkei 225"], "company": ["Q3 results", "Plant visit"]}
+    assert datapoints.clean({"Company data": 3, "News": 0, "Whatever": ["Nikkei 225"]}) == {"company": 3, "market": ["Nikkei 225"]}
+    assert datapoints.clean("x") is None and datapoints.clean({}) is None and datapoints.clean(None) is None
+    totals = datapoints.total_up([{"market": ["A", "B"]}, {"market": ["a"], "news": 2}, None, {"news": 5}])
+    assert totals["market"] == 2 and totals["news"] == 5

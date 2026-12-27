@@ -1,0 +1,8 @@
+{# Which company a monitor is the forecast of. Needs `companies` (the newest
+   forecast of each company) and, in the surrounding x-data, `of`. #}
+<label>Forecast of
+  <select name="forecast_of" class="select select-sm w-full" x-model="of">
+    {% for f in companies %}<option value="{{ company_key(f) }}">{{ f.company }}</option>{% endfor %}<option value="new">Another company...</option>
+  </select></label>
+<label x-show="of === 'new'">Company<input name="forecast_company" value="{{ values.forecast_company if values }}" maxlength="120" class="input input-sm w-full"></label>
+<label x-show="of === 'new'">Stock code (for the market price)<input name="forecast_stock" value="{{ values.forecast_stock if values }}" maxlength="15" placeholder="7203" class="input input-sm w-full"></label>

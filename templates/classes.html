@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Classes{% endblock %}
+{% import "partials/macros.html" as m with context %}
+{% block order %}0{% endblock %}
 {% block content %}
-<main class="mx-auto max-w-[1600px] space-y-4 px-4 py-8">
+{# Home: the classes timeline, your to-do list, and what agents made this week. #}
+<main class="mx-auto max-w-[1600px] space-y-6 px-4 py-8" data-refresh>
   <header class="flex flex-wrap items-end justify-between gap-3">
     <div>
       <h1 class="page-title text-3xl font-bold tracking-tight">Classes</h1>
@@ -18,13 +21,25 @@
 
   {# The timeline. Everything inside is positioned by timeline.py; ui.js
      scrolls it so today (or the zoom's centre) is in the middle. #}
-  <div id="timeline-frame" class="tl-frame" data-pan aria-label="Classes timeline">
+  <div id="timeline-frame" class="tl-frame" data-pan data-keep aria-label="Classes timeline">
     {% include "partials/timeline.html" %}
   </div>
   {% if not boxes %}
   <p class="text-center text-base-content/70">
     No classes yet.{% if viewer.is_admin %} Use <strong>+ Create class</strong> to add the first one.{% endif %}
   </p>
+  {% endif %}
+
+  {% if todo or viewer.is_member %}
+  <div class="two">
+    {% if todo %}{% call m.card("My to do") %}{% include "partials/todo.html" %}{% endcall %}{% endif %}
+    {% if viewer.is_member %}
+    {% set all_link %}{% if outputs_course %}<a class="link text-sm" href="/classes/{{ outputs_course }}?tab=outputs">All agent outputs</a>{% endif %}{% endset %}
+    {% call m.card("New from agents this week", all_link) %}
+    {% if new_outputs %}{{ m.feed(new_outputs, people=true) }}{% else %}<p class="mute">Nothing new in the last 7 days.</p>{% endif %}
+    {% endcall %}
+    {% endif %}
+  </div>
   {% endif %}
 </main>
 {% endblock %}

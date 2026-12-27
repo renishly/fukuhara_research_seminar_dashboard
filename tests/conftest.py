@@ -31,13 +31,31 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 from sqlalchemy import event  # noqa: E402
 from sqlmodel import Session, create_engine, select  # noqa: E402
 
-from db import Agent, Gen, LoginSession, User, create_db_and_tables, get_session  # noqa: E402
+from db import Gen, LoginSession, User, create_db_and_tables, get_session  # noqa: E402
 from main import app  # noqa: E402
 from security import SESSION_COOKIE, reset_rate_limits, token_hash  # noqa: E402
 
 ADMIN_KEY = os.environ["ADMIN_REGISTRATION_KEY"]
 STUDENT_KEY = os.environ["STUDENT_REGISTRATION_KEY"]
 PASSWORD = "correct-horse-battery"
+
+
+@pytest.fixture(autouse=True)
+def market(monkeypatch):
+    """No test asks Yahoo for a price. Fill the returned dict to pretend it
+    answers: market["7203.T"] = ("JPY", {date(2026, 12, 25): 3540.0})."""
+    import prices
+
+    answers = {}
+
+    def fetch(symbol):
+        if symbol not in answers:
+            raise ValueError("no such stock")
+        return answers[symbol]
+
+    monkeypatch.setattr(prices, "fetch", fetch)
+    monkeypatch.setattr(prices, "_failed", {})
+    return answers
 
 
 @pytest.fixture
@@ -187,27 +205,19 @@ def create_class(engine, admin):
     return create
 
 
-def key_for(name: str) -> str:
-    """A made-up API key for a test agent (at least 20 characters, no spaces)."""
-    return f"test-key-for-{name}-0123456789".replace(" ", "-")
-
-
 @pytest.fixture
-def create_agent(engine):
-    """create_agent(student, course_id, name) -> the agent's id (added on the Add Agent card)."""
+def upload_key(engine):
+    """upload_key(student) -> the headers their agents send with."""
+    import re
 
-    def create(student: Person, course_id: int, name="agent-1", api_key=None, description=""):
-        response = student.post(f"/classes/{course_id}/agents",
-                                data={"name": name, "api_key": api_key or key_for(name), "description": description})
-        assert "Agent added" in response.text, response.text
-        with Session(engine) as db:
-            return db.exec(select(Agent).where(Agent.owner_id == student.id, Agent.course_id == course_id,
-                                               Agent.name == name)).one().id
+    def make(student: Person) -> dict:
+        page = student.post("/account/upload-key").text
+        return {"X-API-Key": re.search(r"[0-9a-f]{64}", page).group(0)}
 
-    return create
+    return make
 
 
-def api(name: str) -> dict:
-    """The headers an agent sends: its own key."""
-    return {"X-API-Key": key_for(name)}
-
+def send(client, key: dict, title="Q3 margin review", agent="Earnings reader", files=None, **more):
+    """An agent sending an output, like submit_output() in the connector."""
+    data = {"title": title, "agent": agent, "text": "" if files else "What it found"} | more
+    return client.post("/api/v2/outputs", data=data, files=files, headers=key)

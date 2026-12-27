@@ -1,4 +1,4 @@
-"""Sign-ins, passwords, CSRF protection, roles, agent API keys and rate limits.
+"""Sign-ins, passwords, CSRF protection, roles, upload keys and rate limits.
 
 The FastAPI "dependencies" here are added to routes to protect them:
   - current_viewer     anyone signed in: an admin, a student or a guest
@@ -7,7 +7,8 @@ The FastAPI "dependencies" here are added to routes to protect them:
   - checked_viewer / checked_member / checked_admin
                        the same, for actions that change something (POST):
                        these also check the CSRF token (see below)
-  - require_agent      the agent API: finds the agent by its X-API-Key
+  - require_upload_key / require_old_agent
+                       for agents: whose X-API-Key this is
 
 Secrets (registration keys, KEY_ENCRYPTION_SECRET...) are read from
 environment variables each time, so changing them only needs a restart.
@@ -29,8 +30,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import APIKeyHeader
 from sqlmodel import Session, delete, select
 
-from checkins import record_activity
-from db import Agent, LoginSession, User, as_utc, get_session, utc_now
+from db import AgentName, LoginSession, User, as_utc, get_session, utc_now
 
 
 def secret_matches(given: str | None, expected: str | None) -> bool:
@@ -127,16 +127,6 @@ def start_session(db: Session, user: User | None) -> tuple[str, timedelta]:
     return token, lifetime
 
 
-def find_session(db: Session, token: str | None) -> LoginSession | None:
-    """The still-valid sign-in this cookie token belongs to, or None."""
-    if not token:
-        return None
-    login = db.exec(select(LoginSession).where(LoginSession.token_hash == token_hash(token))).first()
-    if login is None or as_utc(login.expires_at) <= utc_now():
-        return None
-    return login
-
-
 def end_session(db: Session, token: str | None) -> None:
     """Sign this device out."""
     if token:
@@ -214,10 +204,10 @@ class Viewer:
 
 def safe_next(next_page: str | None) -> str:
     """Where to go after signing in: only a page on this site (never another
-    website). By default the home page, which opens the last class visited."""
+    website). By default Home."""
     if next_page and next_page.startswith("/") and not next_page.startswith("//") and "\\" not in next_page:
         return next_page
-    return "/"
+    return "/classes"
 
 
 def _not_signed_in(request: Request) -> HTTPException:
@@ -242,12 +232,14 @@ def _not_signed_in(request: Request) -> HTTPException:
 
 def find_viewer(request: Request, db: Session) -> Viewer | None:
     """The viewer for this request's cookie, or None if not signed in."""
-    login = find_session(db, request.cookies.get(SESSION_COOKIE))
-    if login is None:
+    token = request.cookies.get(SESSION_COOKIE)
+    found = db.exec(select(LoginSession, User).join(User, User.id == LoginSession.user_id, isouter=True)
+                    .where(LoginSession.token_hash == token_hash(token))).first() if token else None
+    if found is None or as_utc(found[0].expires_at) <= utc_now():
         return None
+    login, user = found
     if login.is_guest:
         return Viewer(session=login, user=None)
-    user = db.get(User, login.user_id) if login.user_id else None
     if user is None:  # the account was deleted
         return None
     return Viewer(session=login, user=user)
@@ -381,12 +373,15 @@ def registration_key_matches(role: str, given: str | None) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Agent API keys
+# Upload keys: how members' AI agents send their work
+#
+# Each member has one key for all their agents; each agent gives its own name
+# with what it sends. An agent's own key from before v2 still works, for the
+# old way of sending only (routes/old_api.py).
 # ---------------------------------------------------------------------------
 
 # auto_error=False lets us return our own 401 message when the header is missing.
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
-MIN_API_KEY_LENGTH = 20
 
 
 def generate_api_key() -> str:
@@ -395,7 +390,7 @@ def generate_api_key() -> str:
 
 
 def hash_api_key(api_key: str) -> str:
-    """The fingerprint of an API key, used to look agents up by their key.
+    """The fingerprint of an API key, used to find whose key it is.
 
     SHA-256 is fine here (rather than a slow password hash) because API keys
     are long and random, so they can't be guessed from the fingerprint.
@@ -436,25 +431,29 @@ def decrypt_api_key(encrypted: str) -> str | None:
         return None
 
 
-def require_agent(
-    api_key: str | None = Depends(api_key_header),
-    db: Session = Depends(get_session),
-) -> Agent:
-    """Find the agent that owns this X-API-Key, or refuse with 401.
+def new_upload_key(user: User) -> str:
+    """Give a member a new upload key (the old one stops working). The caller commits."""
+    key = generate_api_key()
+    user.upload_key_encrypted = encrypt_api_key(key)
+    user.upload_key_hash = hash_api_key(key)
+    return key
 
-    Also records that the agent was just seen, which keeps it "online":
-    any API call counts.
-    """
-    agent = None
-    if api_key:  # an empty or missing key never matches anything
-        # Looking up the key's fingerprint means the database compares hashes,
-        # never the secret key itself.
-        agent = db.exec(select(Agent).where(Agent.api_key_hash == hash_api_key(api_key))).first()
+
+NO_KEY = "Missing or invalid upload key"
+
+
+def require_upload_key(api_key: str | None = Depends(api_key_header), db: Session = Depends(get_session)) -> User:
+    """The member whose upload key this is, or 401."""
+    # Looking up the key's fingerprint means the database compares hashes, never the key itself.
+    user = db.exec(select(User).where(User.upload_key_hash == hash_api_key(api_key))).first() if api_key else None
+    if user is None or user.role != "student":
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, NO_KEY)
+    return user
+
+
+def require_old_agent(api_key: str | None = Depends(api_key_header), db: Session = Depends(get_session)) -> AgentName:
+    """The agent whose own, older key this is, or 401."""
+    agent = db.exec(select(AgentName).where(AgentName.old_key_hash == hash_api_key(api_key))).first() if api_key else None
     if agent is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid API key")
-    agent.last_seen_at = utc_now()
-    record_activity(db, agent, agent.last_seen_at)  # its check-in history, for the activity graph
-    db.add(agent)
-    db.commit()
-    db.refresh(agent)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, NO_KEY)
     return agent

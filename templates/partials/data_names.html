@@ -1,0 +1,5 @@
+{# The data points by name, under a pie. data: {type: [names] or a count}. #}
+{% set data = (output or latest).data_points or {} %}
+<details><summary class="cursor-pointer text-xs font-bold">Every data point</summary>
+  <dl class="facts pt-2">{% for key, names in data.items() %}<div><dt>{{ DATA_LABELS.get(key, key) }}</dt><dd>{{ names | join(", ") if names is iterable else names ~ " (not named)" }}</dd></div>{% endfor %}</dl>
+</details>

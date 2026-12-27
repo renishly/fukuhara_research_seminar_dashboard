@@ -3,7 +3,7 @@
 import pytest
 from sqlmodel import Session, select
 
-from conftest import PASSWORD
+from conftest import PASSWORD, send
 from db import StoredFile, Submission, Task, User
 from names import NameMask
 from security import Viewer
@@ -21,13 +21,11 @@ def taro(make_person):
     return make_person("student", "taro.y", "Yamada Taro", gen=9)
 
 
-def all_pages(person, course, student, agent=None) -> str:
+def all_pages(person, course, student) -> str:
     """Every page a guest can open in a class, joined together."""
-    urls = ["/classes", f"/classes/{course}", f"/classes/{course}?tab=exams", f"/classes/{course}?tab=agents",
-            f"/classes/{course}/assignments", f"/classes/{course}/exams",
-            f"/classes/{course}/window/assignments", f"/classes/{course}/window/agents",
-            f"/classes/{course}/bar/assignments", f"/classes/{course}/assignments/students/{student}",
-            f"/classes/{course}/agents/{student}", f"/classes/{course}/agents/{student}/grid"]
+    urls = ["/classes", f"/classes/{course}", f"/classes/{course}?tab=coursework", f"/classes/{course}?tab=outputs",
+            f"/classes/{course}?tab=forecasts", f"/classes/{course}/assignments", f"/classes/{course}/exams",
+            f"/classes/{course}/assignments/students/{student}"]
     pages = []
     for url in urls:
         response = person.get(url)
@@ -86,14 +84,16 @@ def test_members_always_see_the_original_text(engine, taro, admin, course):
 
 
 def test_guests_never_see_a_real_name_or_login_id_anywhere(engine, client, admin, taro, make_person, course,
-                                                            create_agent):
+                                                            upload_key):
     taro.post("/account/other-names", data={"other_names": "Tarochan"})
     post_task(admin, course, title="Interview Yamada", text="Ask TARO about it", guest_visible=True)
     with Session(engine) as db:
         task = db.exec(select(Task)).one().id
     submit(taro, course, title="Yamada's essay", text="I, Yamada Taro (aka tarochan), wrote this.", task=task,
            guest_visible=True)
-    create_agent(taro, course, "Taro's helper", description="Helps Yamada.")
+    key = upload_key(taro)
+    send(client, key, title="Yamada's margins", agent="Taro's helper")
+    client.post("/api/v2/forecasts", json={"agent": "Taro's helper", "company": "Yamada Denki", "value": 500}, headers=key)
     guest = make_person("guest")
     pages = all_pages(guest, course, taro.id)
     for secret in ("Yamada", "yamada", "Taro", "TARO", "taro", "ＴＡＲＯ", "Tarochan", "tarochan", "taro.y"):
@@ -147,11 +147,18 @@ def test_class_hidden_from_guests_hides_everything_in_it(engine, admin, taro, ma
     assert guest.get(f"/files/{stored.id}").status_code == 404
 
 
-def test_guest_cell_shows_the_latest_guest_visible_submission(admin, taro, make_person, course):
-    submit(taro, course, title="Older public", text="a", guest_visible=True)
-    submit(taro, course, title="Newer private", text="b")
-    window = make_person("guest").get(f"/classes/{course}/window/assignments").text
-    assert "Older public" in window and "Newer private" not in window
+def test_guests_see_amounts_but_never_open_what_agents_made(client, taro, guest, course, upload_key):
+    key = upload_key(taro)
+    output = send(client, key).json()["id"]
+    forecast = client.post("/api/v2/forecasts", json={"agent": "a", "company": "Toyota", "value": 1}, headers=key).json()["id"]
+    monitor = client.put("/api/v2/monitors", headers=key, data={"agent": "a", "name": "m", "value": "1", "forecast": "true",
+                                                                "company": "Toyota"}).json()["id"]
+    page = guest.get(f"/classes/{course}?tab=outputs").text
+    assert "<strong>1</strong> report" in page and "Q3 margin review" not in page and "/people/" not in page
+    for url in (f"/classes/{course}/people/{taro.id}", f"/agent-outputs/{output}", f"/forecasts/{forecast}",
+                f"/monitors/{monitor}/forecast", "/dashboard_connector.py",
+                f"/classes/{course}/dashboard_connector_prompt.md", f"/classes/{course}/agent-outputs/new"):
+        assert guest.get(url).status_code == 403, url
 
 
 def test_visible_to_guests_checkbox_warns_about_files(admin, taro, course):
@@ -164,29 +171,30 @@ def test_visible_to_guests_checkbox_warns_about_files(admin, taro, course):
 
 
 def test_guests_are_refused_on_every_upload_edit_and_control_route(engine, admin, taro, make_person, course,
-                                                                   create_agent):
+                                                                   upload_key, client):
     post_task(admin, course)
     submit(taro, course)
-    agent = create_agent(taro, course, "helper")
+    key = upload_key(taro)
+    output = send(client, key).json()["id"]
+    monitor = client.put("/api/v2/monitors", data={"agent": "a", "name": "m", "value": "1"}, headers=key).json()["id"]
     with Session(engine) as db:
         task = db.exec(select(Task)).one().id
         sub = db.exec(select(Submission)).one().id
     guest = make_person("guest")
-    file = {"files": ("x.txt", b"x", "text/plain")}
     attempts = [
         ("/classes", {}), (f"/classes/{course}/edit", {}), (f"/classes/{course}/delete", {"password": "x"}),
         (f"/classes/{course}/assignments", {"title": "x", "due_at": due_in(5)}),
         (f"/tasks/{task}/edit", {}), (f"/tasks/{task}/delete", {}),
         (f"/classes/{course}/assignments/submissions", {"mode": "text", "content_text": "x"}),
         (f"/submissions/{sub}/edit", {}), (f"/submissions/{sub}/delete", {}),
-        (f"/classes/{course}/agents", {"name": "x"}), (f"/agents/{agent}/command", {"command": "start"}),
-        (f"/agents/{agent}/rename", {"name": "x"}), (f"/agents/{agent}/inbox", {}),
-        (f"/agents/{agent}/delete", {"password": "x"}), ("/folders", {"name": "x"}),
+        (f"/classes/{course}/agent-outputs", {"agent": "x"}), (f"/agent-outputs/{output}/delete", {}),
+        (f"/monitors/{monitor}/mark", {}), (f"/monitors/{monitor}/delete", {}), ("/agents/1/settings", {"name": "x"}),
+        (f"/classes/{course}/links", {"url": "https://example.com"}), ("/account/upload-key", {}), ("/chat", {"question": "x"}),
         (f"/members/{taro.id}/name", {"full_name": "x"}), ("/gens", {}),
         ("/account/password", {}), ("/account/other-names", {"other_names": "x"}),
     ]
     for url, data in attempts:
-        response = guest.post(url, data=data, files=file if "inbox" in url else None)
+        response = guest.post(url, data=data)
         assert response.status_code == 403, url
     page = guest.get(f"/classes/{course}").text
     assert "Add assignment" not in page and "Edit" not in page

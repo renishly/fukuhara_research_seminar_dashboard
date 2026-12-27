@@ -1,8 +1,10 @@
 {% extends "base.html" %}
 {% import "partials/breadcrumbs.html" as nav %}
 {% block title %}{{ mask(course_name(course)) }}{% endblock %}
+{% import "partials/macros.html" as m with context %}
+{% block order %}{{ {"coursework": 10, "outputs": 12, "forecasts": 14, "documents": 16}[tab] }}{% endblock %}
 {% block content %}
-<main class="mx-auto max-w-[1400px] space-y-8 px-4 py-8">
+<main class="wrap" data-refresh>
   <header class="space-y-3">
     {{ nav.crumbs([("Classes", "/classes"), (mask(course_name(course)), None)]) }}
     <div class="flex flex-wrap items-start justify-between gap-3">
@@ -15,6 +17,7 @@
           &middot; Enrolled: {{ summary }}
         </p>
       </div>
+      {% if can_submit and course.has_agents %}<a class="btn btn-sm" href="/classes/{{ course.id }}/people/{{ viewer.id }}">My page</a>{% endif %}
       {% if can_manage %}
       <div class="flex gap-2" x-data="{ deleting: false }">
         <button type="button" class="btn btn-sm" hx-get="/classes/{{ course.id }}/edit" hx-target="#modal">Edit</button>
@@ -26,7 +29,7 @@
               <h3 class="text-lg font-bold">Delete this class?</h3>
               <form class="space-y-3 pt-3" hx-post="/classes/{{ course.id }}/delete" hx-target="#delete-class-result">
                 <p class="text-sm">This permanently deletes <strong>{{ course_name(course) }}</strong> with all its
-                  assignments, exams, submissions, agents and files. <strong>This can't be undone.</strong></p>
+                  assignments, exams, submissions, agent outputs and files. <strong>This can't be undone.</strong></p>
                 <fieldset class="fieldset">
                   <legend class="fieldset-legend">Your password</legend>
                   <input type="password" name="password" required autocomplete="current-password" class="input w-full">
@@ -47,6 +50,12 @@
     <p class="max-w-prose whitespace-pre-line break-words">{{ mask(course.description) }}</p>
   </header>
 
-  {% include "partials/tab.html" %}
+  <nav class="tabs-row" aria-label="Parts of this class" data-stay>
+    {% for name in tabs %}
+    <a class="btn {{ 'btn-primary' if name == tab }}" {% if name == tab %}aria-current="page"{% endif %} href="/classes/{{ course.id }}?tab={{ name }}">{{ TAB_NAMES[name] }}</a>
+    {% endfor %}
+  </nav>
+
+  {% include "partials/" ~ tab ~ ".html" %}
 </main>
 {% endblock %}

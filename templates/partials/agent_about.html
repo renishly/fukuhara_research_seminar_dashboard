@@ -1,0 +1,28 @@
+{% extends "partials/modal.html" %}
+{# About one agent here: everyone sees the facts; its member can also rename
+   it, link it to Redang, or join it with another name of the same agent. #}
+{% block body %}
+<div class="head"><div class="who"><i class="sw" style="background:{{ colour }}"></i><h3 class="text-lg font-bold break-words">{{ agent.name }}</h3></div>
+  <button type="button" class="btn btn-sm btn-ghost" aria-label="Close" @click="$el.closest('.modal').remove()">&#10005;</button></div>
+<p class="mute mt-1 mb-4">{{ "Settings for your agent on this site" if own else person.full_name ~ ", in this class" }}</p>
+{% if own %}
+<form hx-post="/agents/{{ agent.id }}/settings" hx-target="closest .modal" hx-swap="outerHTML" x-data="{ join: '' }">
+  {% if error %}<div role="alert" class="alert alert-error alert-soft mb-4 text-sm">{{ error }}</div>{% endif %}
+  <div class="fields">
+    <label>Name shown here<input name="name" value="{{ agent.name }}" required maxlength="50" class="input input-sm w-full"></label>
+    <label>Its page on Redang<input name="redang" value="{{ agent.redang_url or '' }}" placeholder="Paste its Redang link" class="input input-sm w-full"></label>
+    {% if others %}<label class="full">Same agent under another name?<select name="join" x-model="join" class="select select-sm w-full"><option value="">No, keep it separate</option>{% for o in others %}<option value="{{ o.id }}">Join it with {{ o.name }}</option>{% endfor %}</select></label>
+    <p class="full mute" x-show="join" x-cloak>Everything by {{ agent.name }} moves to that name. This can't be undone.</p>{% endif %}
+  </div>
+  <div class="modal-action"><button type="button" class="btn btn-sm btn-ghost" @click="$el.closest('.modal').remove()">Cancel</button><button type="submit" class="btn btn-sm btn-primary">Save</button></div>
+</form>
+<h4 class="sub mt-4">In this class</h4>
+{% else %}<p class="mb-4">{% if agent.redang_url %}<a class="link" href="{{ agent.redang_url }}" target="_blank" rel="noopener noreferrer">Open its Redang page &#8599;</a>{% else %}<span class="mute">No Redang link.</span>{% endif %}</p>{% endif %}
+<dl class="facts">
+  <div><dt>Produced here</dt><dd>{{ kinds or "No outputs yet" }}</dd></div>
+  {% if first %}<div><dt>First output</dt><dd>{{ first.created_at | day }} {{ first.created_at | clock }}</dd></div><div><dt>Latest output</dt><dd>{{ last.created_at | day }} {{ last.created_at | clock }}</dd></div>{% endif %}
+  {% if most %}<div><dt>Data it uses most</dt><dd>{{ most | join(", ") }}</dd></div>{% endif %}
+  {% if companies %}<div><dt>Makes the forecast for</dt><dd>{% for f in companies %}<a class="link" href="{{ forecast_url(f) }}">{{ f.company }}</a>{{ ", " if not loop.last }}{% endfor %}</dd></div>{% endif %}
+</dl>
+{% if not own %}<div class="modal-action"><button type="button" class="btn btn-sm btn-primary" @click="$el.closest('.modal').remove()">Close</button></div>{% endif %}
+{% endblock %}

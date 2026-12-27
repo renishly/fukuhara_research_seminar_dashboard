@@ -1,7 +1,7 @@
 """Assignments and exams (posted by admins), submissions (by enrolled
 students), the history pages, and file downloads.
 
-The Assignments and Exams tabs work the same way; `kind` says which one
+Assignments and exams work the same way; `kind` says which one
 ("assignment" or "exam"), and the address uses its plural ("assignments").
 """
 
@@ -187,7 +187,7 @@ def create_task(
         return task_form(request, db, viewer, course, kind, values=values, error=error, status_code=400)
     db.add(task)
     db.commit()
-    return hx_redirect(f"/classes/{course.id}?tab={kinds}")
+    return hx_redirect(f"/classes/{course.id}?tab=coursework")
 
 
 def get_task(db: Session, viewer: Viewer, task_id: int) -> Task:
@@ -195,7 +195,7 @@ def get_task(db: Session, viewer: Viewer, task_id: int) -> Task:
     if task is None:
         raise not_found("Not found")
     course = get_course(db, viewer, task.course_id)  # 404 if the class can't be seen
-    kind_of(plural(task.kind), course)  # ...or if its Exams tab is switched off
+    kind_of(plural(task.kind), course)  # ...or if its exams part is switched off
     return task
 
 
@@ -377,7 +377,7 @@ def get_submission(db: Session, viewer: Viewer, submission_id: int) -> Submissio
     if submission is None or not can_see_submission(viewer, submission):
         raise not_found("Submission not found")
     course = get_course(db, viewer, submission.course_id)
-    kind_of(plural(submission.kind), course)  # 404 if its Exams tab is switched off
+    kind_of(plural(submission.kind), course)  # 404 if its exams part is switched off
     return submission
 
 

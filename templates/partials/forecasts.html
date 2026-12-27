@@ -1,0 +1,41 @@
+{# The Forecasts tab: a row per member and company. Each week's number sits on
+   the row's own graph (charts.band), beside the market's. #}
+{% macro row_of(row, person, weeks) %}
+<tr><th scope="row">{{ m.person(person, course.id) }}</th>
+  <td><a class="link break-words" href="{{ forecast_url(row.latest) }}">{{ row.latest.company }}</a><div class="mute">by {{ row.agent.name }}</div>{% if row.latest.monitor_id %}<div class="mute">from a monitor</div>{% endif %}</td>
+  <td colspan="{{ weeks + 1 }}" class="band-cell">{{ m.graph(row, weeks) }}</td>
+  {% if not row.current %}<td class="mute">no forecast this week</td><td class="mute">no forecast this week</td>
+  {% else %}
+  {% set d = row.change %}
+  <td>{% if d %}{{ m.change(d.percent, 5, ("+" if d.amount > 0 else "") ~ (d.amount | num) if d.amount else "no change", "%+.1f%%" % d.percent if d.amount else "", "Change") }}{% else %}<span class="mute">first forecast</span>{% endif %}</td>
+  <td>{% if row.gap is not none %}{{ m.change(row.gap, 20, "%+.0f%%" % row.gap, "", "Forecast against " ~ (row.price_name if row.reported else "market")) }}{% if row.reported %}<span class="mute text-xs break-words">vs {{ row.price_name }}, reported by agent</span>{% endif %}{% else %}<span class="mute">{{ row.note or "no price to compare" }}</span>{% endif %}</td>
+  {% endif %}
+  <td>{{ m.mini_pie(person, data_parts(row.latest.data_points), "/classes/%d/people/%d" % (course.id, person.id)) }}</td></tr>
+{% endmacro %}
+<div class="head">
+  <div class="join" role="group" aria-label="Weeks shown">
+    <button type="button" class="btn btn-sm join-item btn-primary" data-w="4">Last 4 weeks</button>
+    <button type="button" class="btn btn-sm join-item" data-w="8">Last 8 weeks</button>
+  </div>
+  {% if can_submit %}<a class="btn btn-primary btn-sm" href="/classes/{{ course.id }}/people/{{ viewer.id }}?add=forecast">+ Add agent forecast</a>{% endif %}
+</div>
+{% set units = rows | map(attribute="latest.unit") | select | map("upper") | unique | list %}
+{% set source %}<span class="mute">{% if units %}Prices in {{ units | join(", ") }}. {% endif %}{% if price_day(rows) %}Market: {{ price_source }}, {{ price_day(rows) }}{% endif %}</span>{% endset %}
+{% call m.card("Forecasts, week by week", source) %}
+{% if people %}
+{{ m.keys() }}
+{% for n in (4, 8) %}
+<div class="scroll" data-weeks="{{ n }}" {{ 'hidden' if n != 4 }}><table class="grid-t fc-band sticky-first" style="min-width: {{ 43.75 + n * 5.8 }}rem">
+  <colgroup><col style="width: 10rem"><col style="width: 8.5rem">{% for _ in range(n) %}<col>{% endfor %}<col style="width: 5rem"><col style="width: 7.5rem"><col style="width: 7rem"><col style="width: 5.75rem"></colgroup>
+  <thead><tr><th scope="col">Member</th><th scope="col">Company</th>{% for week in weeks[-n:] %}<th scope="col" class="wk-h">Wk {{ week[-2:] | int }}</th>{% endfor %}<th scope="col" class="mk-h">Market<br>today</th><th scope="col">Change<br><span class="mute">in a week</span></th><th scope="col">vs market<br><span class="mute">forecast gap</span></th><th scope="col">Data<br><span class="mute">points</span></th></tr></thead>
+  <tbody>
+    {% for p in people %}
+    {% for row in by_person.get(p.id, []) %}{{ row_of(row, p, n) }}
+    {% else %}<tr><th scope="row">{{ m.person(p, course.id) }}</th><td colspan="{{ n + 5 }}" class="mute">No forecast from an agent yet</td></tr>{% endfor %}
+    {% endfor %}
+  </tbody>
+</table></div>
+{% endfor %}
+<p class="mute">Point at a week for its exact market price. {% if rows | selectattr("reported") | list %}What isn't on Yahoo Finance is compared with a price its agent reports; its title is under the number. {% endif %}Each row has its own scale: compare the direction between rows, not the height. The Change bars reach the edge at 5%, the vs market bars at 20%. Data is how many data points the forecast uses: point at a pie for the types, click it for that person's page.</p>
+{% else %}<p class="mute">Nobody is enrolled in this class yet.</p>{% endif %}
+{% endcall %}

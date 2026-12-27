@@ -14,23 +14,23 @@ import math
 from dataclasses import dataclass, field
 
 from sqlalchemy import text
+from sqlalchemy.orm import defer
 from sqlmodel import Session, func, select
 
 from db import (
-    Agent,
+    AgentForecast,
+    AgentMonitor,
+    AgentName,
+    AgentOutput,
     Attachment,
     Course,
-    Event,
-    InboxFile,
-    Monitor,
-    Output,
-    SkillTree,
     StoredFile,
     Submission,
     Task,
     User,
     database_size,
 )
+from move_from_v1 import OLD_TABLES
 from permissions import course_name
 
 # Pie slice colours, always used in this order (checked for colour-blind
@@ -43,18 +43,14 @@ LARGEST_FILES = 20
 
 # Friendly names for the database tables.
 TABLE_NAMES = {
-    "event": "Agent activity lines", "output": "Agent outputs", "submission": "Submissions (text)",
-    "task": "Assignments and exams", "user": "Accounts", "loginsession": "Sign-ins (sessions)",
-    "agent": "Agents", "command": "Agent commands", "monitor": "Agent monitors",
-    "monitornotifysetting": "Notify bells (monitors)",
-    "skill": "Agent skills", "skilltree": "Skill trees", "skillcategory": "Skill categories",
-    "organizerrun": "Market organizer runs", "storedfile": "File records",
-    "course": "Classes", "classvisit": "Class visits (notification marks)",
-    "inboxfile": "Inbox records", "notifysetting": "Notify bells", "folder": "Folders",
-    "agentfolder": "Folder tags", "gen": "Gens", "courseenrolledgen": "Enrolment (gens)",
-    "courseenrolleduser": "Enrolment (students)", "coursehiddengen": "Hidden from (gens)",
-    "coursehiddenuser": "Hidden from (students)",
-}
+    "agentoutput": "Agent outputs", "agentforecast": "Forecasts", "agentmonitor": "Monitors", "agentname": "Agents' names",
+    "marketprice": "Market prices", "submission": "Submissions (text)", "task": "Assignments and exams",
+    "user": "Accounts", "loginsession": "Sign-ins (sessions)", "storedfile": "File records",
+    "attachment": "Which file belongs to what", "course": "Classes", "classvisit": "Class visits (notification marks)",
+    "chatmessage": "Chat", "alumnus": "OB/OG", "alumnuscontact": "OB/OG contacts", "dashboardlink": "Linked dashboards",
+    "gen": "Gens", "courseenrolledgen": "Enrolment (gens)", "courseenrolleduser": "Enrolment (students)",
+    "coursehiddengen": "Hidden from (gens)", "coursehiddenuser": "Hidden from (students)", "sitenote": "Site notes",
+} | {name: f"Before v2: {name}" for name in OLD_TABLES}
 
 
 @dataclass
@@ -158,30 +154,24 @@ def file_breakdown(db: Session) -> list[View]:
     files = {f.id: f for f in db.exec(select(StoredFile)).all()}
     courses = {c.id: c for c in db.exec(select(Course)).all()}
     users = {u.id: u for u in db.exec(select(User)).all()}
-    agents = {a.id: a for a in db.exec(select(Agent)).all()}
+    agents = {a.id: a for a in db.exec(select(AgentName)).all()}
 
     # What each file belongs to: (type, class id, person id, agent id).
     owners: dict[int, tuple[str, int | None, int | None, int | None]] = {}
     tasks = {t.id: t for t in db.exec(select(Task)).all()}
     submissions = {s.id: s for s in db.exec(select(Submission)).all()}
+    outputs = {o.id: o for o in db.exec(select(AgentOutput).options(defer(AgentOutput.content_text))).all()}
     for item in db.exec(select(Attachment)).all():
         task, sub = tasks.get(item.task_id), submissions.get(item.submission_id)
         if task is not None and item.file_id in files:
             owners[item.file_id] = ("Assignment & exam files", task.course_id, files[item.file_id].uploaded_by, None)
         elif sub is not None:
             owners[item.file_id] = ("Submission files", sub.course_id, sub.student_id, None)
-    for output in db.exec(select(Output).where(Output.file_id.is_not(None))).all():
-        agent = agents.get(output.agent_id)
-        owners[output.file_id] = ("Agent output files", agent and agent.course_id, agent and agent.owner_id, output.agent_id)
-    for monitor in db.exec(select(Monitor).where(Monitor.file_id.is_not(None))).all():
-        agent = agents.get(monitor.agent_id)
-        owners[monitor.file_id] = ("Monitor files", agent and agent.course_id, agent and agent.owner_id, monitor.agent_id)
-    for item in db.exec(select(InboxFile)).all():
-        agent = agents.get(item.agent_id)
-        owners[item.file_id] = ("Inbox files (waiting)", agent and agent.course_id, agent and agent.owner_id, item.agent_id)
-    for tree in db.exec(select(SkillTree).where(SkillTree.view_file_id.is_not(None))).all():
-        agent = agents.get(tree.agent_id)
-        owners[tree.view_file_id] = ("Skill tree files", agent and agent.course_id, tree.owner_id, tree.agent_id)
+        elif item.output_id in outputs:
+            output = outputs[item.output_id]
+            owners[item.file_id] = ("Agent output files", output.course_id, output.owner_id, output.agent_id)
+    for monitor in db.exec(select(AgentMonitor).where(AgentMonitor.file_id.is_not(None))).all():
+        owners[monitor.file_id] = ("Monitor files", monitor.course_id, monitor.owner_id, monitor.agent_id)
 
     by_type, by_class, by_person, by_agent = {}, {}, {}, {}
     for file_id, stored in files.items():
@@ -203,7 +193,7 @@ def file_breakdown(db: Session) -> list[View]:
         finish(View("files-class", "By class", [Row(class_label(courses, k), v) for k, v in by_class.items()])),
         finish(View("files-person", "By person", [Row(person_label(users, k), v) for k, v in by_person.items()])),
         finish(View("files-agent", "By agent", [Row(agent_label(agents, users, k), v) for k, v in by_agent.items()],
-                    note="Agent output files, monitor files and waiting Inbox files.")),
+                    note="Files of agents' outputs and monitors.")),
         finish(View("files-largest", "Largest files", largest, pie=False)),
     ]
 
@@ -274,15 +264,15 @@ def database_breakdown(db: Session) -> list[View]:
 
     courses = {c.id: c for c in db.exec(select(Course)).all()}
     users = {u.id: u for u in db.exec(select(User)).all()}
-    agents = {a.id: a for a in db.exec(select(Agent)).all()}
+    agents = {a.id: a for a in db.exec(select(AgentName)).all()}
 
     # Estimated: the text stored for each agent, submission and task.
     per_agent: dict[int, int] = {}
-    for agent_id, size in db.exec(select(Output.agent_id, func.sum(_length(Output.value) + _length(Output.category)))
-                                  .group_by(Output.agent_id)).all():
-        _add(per_agent, agent_id, int(size or 0))
-    for agent_id, size in db.exec(select(Event.agent_id, func.sum(_length(Event.message)))
-                                  .group_by(Event.agent_id)).all():
+    for agent_id, size in [
+        *db.exec(select(AgentOutput.agent_id, func.sum(_length(AgentOutput.content_text) + _length(AgentOutput.title)))
+                 .group_by(AgentOutput.agent_id)).all(),
+        *db.exec(select(AgentForecast.agent_id, func.sum(_length(AgentForecast.reason) + _length(AgentForecast.company)))
+                 .group_by(AgentForecast.agent_id)).all()]:
         _add(per_agent, agent_id, int(size or 0))
 
     by_class, by_person = {}, {}
@@ -304,12 +294,12 @@ def database_breakdown(db: Session) -> list[View]:
         _add(by_class, course_id, int(size or 0))
         _add(by_person, author_id, int(size or 0))
 
-    note = "Estimated from the size of the text stored (outputs, activity, submissions, assignments)."
+    note = "Estimated from the size of the text stored (outputs, forecasts, submissions, assignments)."
     views.append(finish(View("db-class", "By class", [Row(class_label(courses, k), v) for k, v in by_class.items()],
                              note=note)))
     views.append(finish(View("db-person", "By person", [Row(person_label(users, k), v) for k, v in by_person.items()],
                              note=note)))
     views.append(finish(View("db-agent", "By agent",
                              [Row(agent_label(agents, users, k), v) for k, v in per_agent.items()],
-                             note="Estimated from the text of each agent's outputs and activity lines.")))
+                             note="Estimated from the text of each agent's outputs and forecasts.")))
     return views

@@ -1,51 +1,74 @@
-"""Data points: how many data points of each type an agent's forecast rests on.
+"""Data points: what an agent's output or forecast was made from.
 
-An agent declares its *current setup* in a monitor named "Data points" (any
-case). A monitor is replaced each time it's sent, so the newest declaration
-always wins. A failed fetch on one run doesn't change the count. Only
-changing the setup does: dropping a data point, or no longer using a helper
-agent.
+An agent (or its member, on the form) lists the data points it used, best by
+type:
 
-    set_monitor({
-      "data_points": {                      # type -> its data points
-        "Market prices": ["Rohto share price", "Nikkei 225"],
-        "Internal values": ["DCF fair value"],
-        "Company data": 3                   # or just a count
-      },
-      "debates": 1,                         # debates run to reach the forecast
-      "uses": ["News Scout"]                # this student's agents that feed this one
-    }, "Data points")
+    data_points={"Market prices": ["Nikkei 225"], "Company data": ["Q3 results"]}
 
-or, leaving the types to the dashboard, just the names:
+A plain list works too: ["Nikkei 225", "Company data: Q3 results"]. A name
+without a type is filed by simple word rules (rule_type()). A number instead
+of names is a count: {"News": 12}.
 
-    set_monitor({"data_points": ["Rohto share price", "BOJ Tankan", "DCF fair value"]}, "Data points")
-
-Types: the dashboard suggests one for every name (datapoint_types.py: the AI
-model, keyword rules until it has looked). A name sent without a type, or
-under a type the dashboard doesn't know, is counted under the suggested type.
-A name the agent gave a type keeps it; if the suggestion differs, only the
-agent's owner is told, so they can fix the agent. Counts can't be sorted, so a
-count under an unknown type is Other.
-
-Names make a data point used by several agents count once (under the first
-type it was given), and are only ever shown to the agent's owner. An agent's
-totals are its own data points plus those of every agent it `uses`, followed
-through chains (A uses B, B uses C), each agent once. Only the same student's
-agents in the same class can be used. Debates are added up across them.
+Stored as {type key: [names] or count}. A name used several times by one
+member counts once.
 """
 
-import json
-from dataclasses import dataclass, field
+import re
 
-from sqlmodel import Session, func, select
+# The fixed list, in display order, with each type's colour on the pies
+# (checked for colour-blind readers). Internal values are what the agent works
+# out itself; everything else is data from outside.
+TYPES = [
+    ("market", "Market prices", "#256dc8"),
+    ("company", "Company data", "#eb6834"),
+    ("economic", "Economic data", "#1baf7a"),
+    ("analyst", "Analyst views", "#6250d6"),
+    ("news", "News", "#e87ba4"),
+    ("alternative", "Alternative data", "#c9a227"),
+    ("internal", "Internal values", "#5b6b82"),
+    ("other", "Other", "#9aa7ba"),
+]
+LABELS = {key: label for key, label, _ in TYPES}
+COLOURS = {key: colour for key, _, colour in TYPES}
+# Other ways a type may be written (the names used before v2 among them).
+ALIASES = {"economic indicators": "economic", "analyst & consensus": "analyst", "analyst and consensus": "analyst",
+           "news & text": "news", "news and text": "news", "market price": "market", "internal value": "internal"}
+MAX_NAMES = 200  # per output or forecast
+MAX_NAME = 120
+MAX_COUNT = 10_000
 
-from datapoint_types import LABELS, TYPES, clean_name, suggestions, type_key
-from db import Agent, Monitor
+# Tried in this order; the first that matches wins. Internal comes first only
+# on words that clearly mean "made by the agent", then the more specific
+# outside types before the general ones (consensus EPS is Analyst, not Company).
+RULES = [(key, re.compile(pattern, re.I)) for key, pattern in [
+    ("internal", r"\b(our|own|my|internal|in-house|implied|fair value|dcf|intrinsic|model(led)?|"
+                 r"nowcast|estimate[ds]? by)\b"),
+    ("analyst", r"\b(consensus|analysts?|ratings?|target price|price target|estimate revisions?|ibes|"
+                r"recommendations?|broker)\b"),
+    ("alternative", r"\b(foot ?traffic|traffic|footfall|satellite|search trends?|google trends|app downloads?|"
+                    r"card (spend|spending|data)|credit card|job postings?|weather|store counts?|alt(ernative)? data)\b"),
+    ("economic", r"\b(cpi|gdp|boj|tankan|pmi|unemployment|inflation|policy rate|interest rates?|jnto|visitors?|"
+                 r"tourists?|trade balance|wages?|economic|macro|industrial production|retail sales|"
+                 r"housing starts|fed|ecb|fomc)\b"),
+    ("news", r"\b(news|articles?|press|headlines?|tweets?|twitter|social|reddit|sentiment|blog|"
+             r"transcripts?|nikkei asia|reuters)\b"),
+    ("company", r"\b(earnings|revenue|sales|filings?|10-k|10-q|yuho|tanshin|ir\b|guidance|balance sheet|results?|"
+                r"annual report|margins?|dividends?|eps|cash flow|segment|disclosure|buyback|tob)\b"),
+    ("market", r"\b(price|prices|share|stock|quote|fx|usd/?jpy|yen|dollar|index|indices|nikkei|topix|"
+               r"s&p|yield|yields|futures|options|odds|volatility|vix|market cap|volume|spread)\b"),
+]]
 
-MONITOR = "data points"
-MAX_NAMES = 500  # per type per agent
-MAX_COUNT = 10_000  # a sent count is capped here
-MAX_USES = 50
+
+def type_key(name) -> str | None:
+    """ "Market prices", "market_prices", "MARKET" -> "market"; None if it isn't a known type."""
+    text = " ".join(str(name).replace("_", " ").replace("-", " ").split()).lower()
+    if text in ALIASES:
+        return ALIASES[text]
+    return next((key for key, label, _ in TYPES if text in (key, label.lower())), None)
+
+
+def rule_type(name: str) -> str:
+    return next((key for key, pattern in RULES if pattern.search(name)), "other")
 
 
 def _count(raw) -> int | None:
@@ -54,167 +77,59 @@ def _count(raw) -> int | None:
     return max(0, min(int(raw), MAX_COUNT))
 
 
-def _names(entry: list) -> set[str]:
-    return {clean_name(item) for item in entry[:MAX_NAMES]
-            if isinstance(item, (str, int, float)) and not isinstance(item, bool) and str(item).strip()}
+def clean(raw) -> dict | None:
+    """What was sent (a dict by type, or a list of names) as it's stored; None for nothing."""
+    found: dict[str, list[str] | int] = {}
+    room = MAX_NAMES
+
+    def add(key: str, name) -> None:
+        nonlocal room
+        name = " ".join(str(name).split())[:MAX_NAME]
+        if name and room and isinstance(found.setdefault(key, []), list) and name not in found[key]:
+            found[key].append(name)
+            room -= 1
+
+    if isinstance(raw, dict):
+        for label, entry in raw.items():
+            key = type_key(label)
+            if (count := _count(entry)) is not None:
+                if count:
+                    found[key or "other"] = count
+            elif isinstance(entry, (list, tuple)):
+                for name in entry:
+                    add(key or rule_type(str(name)), name)
+            elif isinstance(entry, str):
+                add(key or rule_type(entry), entry)
+    elif isinstance(raw, (list, tuple)):
+        for name in raw:
+            label, colon, rest = str(name).partition(":")
+            key = type_key(label) if colon else None
+            add(key or rule_type(str(name)), rest if key else name)
+    return {key: value for key, value in found.items() if value} or None
 
 
-@dataclass
-class Declaration:
-    """One agent's own "Data points" monitor, as read."""
-
-    names: dict[str, set[str]] = field(default_factory=dict)  # type the agent gave -> names (lower case)
-    untyped: set[str] = field(default_factory=set)  # names sent without a (known) type
-    counts: dict[str, int] = field(default_factory=dict)  # type -> counts sent as numbers
-    debates: int = 0
-    uses: list = field(default_factory=list)  # agent names (or ids) as sent
+def from_lines(text: str) -> dict | None:
+    """The form's box: one data point per line, optionally "Type: name"."""
+    return clean([line for line in (text or "").splitlines() if line.strip()])
 
 
-def parse(value: str) -> Declaration | None:
-    """A "Data points" monitor's content, or None if it can't be read."""
-    try:
-        data = json.loads(value)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    points = data.get("data_points")
-    declaration = Declaration(debates=_count(data.get("debates")) or 0)
-    if isinstance(points, list):  # names only: the dashboard sorts them
-        declaration.untyped |= _names(points)
-    elif isinstance(points, dict):
-        for name, entry in points.items():
-            key = type_key(name)
-            if isinstance(entry, list):
-                if key:
-                    declaration.names.setdefault(key, set()).update(_names(entry))
-                else:
-                    declaration.untyped |= _names(entry)
-            elif (count := _count(entry)) is not None:
-                declaration.counts[key or "other"] = declaration.counts.get(key or "other", 0) + count
-    uses = data.get("uses")
-    if isinstance(uses, list):
-        declaration.uses = [item for item in uses[:MAX_USES] if isinstance(item, (str, int)) and not isinstance(item, bool)]
-    if not (declaration.names or declaration.untyped or declaration.counts or declaration.debates or declaration.uses):
-        return None
-    return declaration
-
-
-@dataclass
-class Breakdown:
-    """An agent's data points, its helpers' included."""
-
-    counts: dict[str, int]  # type key -> data points, every type in TYPES order (0 if none)
-    debates: int
-    helpers: list[Agent]  # agents it uses, directly or through others, in the order reached
-    missing: list[str]  # names in `uses` that aren't one of this student's agents in this class
-    sorted_by: dict[str, int] = field(default_factory=dict)  # names the dashboard typed: {"ai": n, "rules": n}
-    # Names the agent typed where the dashboard suggests another type (owner only):
-    # [{"name", "given", "suggested", "how", "agent"}]
-    disagreements: list[dict] = field(default_factory=list)
-
-    @property
-    def total(self) -> int:
-        return sum(self.counts.values())
-
-    def parts(self) -> list[dict]:
-        """The types with any data points, for the share bar and the list:
-        {"key", "label", "count", "percent"}."""
-        total = self.total
-        return [{"key": key, "label": LABELS[key], "count": n, "percent": round(100 * n / total) if total else 0}
-                for key, n in self.counts.items() if n]
-
-    @property
-    def external(self) -> int:
-        return self.total - self.counts["internal"]
-
-    @property
-    def auto_sorted(self) -> int:
-        return sum(self.sorted_by.values())
-
-
-def _declarations(db: Session, agent_ids: set[int]) -> dict[int, Declaration]:
-    monitors = db.exec(select(Monitor).where(Monitor.agent_id.in_(agent_ids), func.lower(Monitor.name) == MONITOR,
-                                             Monitor.kind == "json")).all() if agent_ids else []
-    found = {}
-    for monitor in monitors:
-        declaration = parse(monitor.value)
-        if declaration is not None:
-            found[monitor.agent_id] = declaration
-    return found
-
-
-def breakdowns(db: Session, agents: list[Agent]) -> dict[int, Breakdown]:
-    """Each agent's Breakdown (agents that declare nothing are left out)."""
-    if not agents:
-        return {}
-    # Every agent of these students in these classes: the ones that can be used.
-    pairs = {(agent.owner_id, agent.course_id) for agent in agents}
-    siblings = db.exec(select(Agent).where(Agent.owner_id.in_({o for o, _ in pairs}),
-                                           Agent.course_id.in_({c for _, c in pairs}))).all()
-    by_id = {agent.id: agent for agent in siblings} | {agent.id: agent for agent in agents}
-    declared = _declarations(db, set(by_id))
-    every_name = set()
-    for declaration in declared.values():
-        every_name |= declaration.untyped
-        for points in declaration.names.values():
-            every_name |= points
-    suggested = suggestions(db, every_name)
-    result = {}
-    for agent in agents:
-        if agent.id not in declared:
-            continue
-        family = [a for a in by_id.values() if a.owner_id == agent.owner_id and a.course_id == agent.course_id]
-        by_name = {a.name.lower(): a for a in family}
-        by_number = {a.id: a for a in family}
-        typed: dict[str, str] = {}  # name -> the type it counts under (first one given wins)
-        untyped: list[str] = []
-        counts = {key: 0 for key, _ in TYPES}
-        debates = 0
-        helpers: list[Agent] = []
-        missing: list[str] = []
-        disagreements: list[dict] = []
-        seen = {agent.id}
-        queue = [agent.id]
-        while queue:  # breadth first; `seen` stops loops and counts each agent once
-            current = queue.pop(0)
-            declaration = declared.get(current)
-            if declaration is None:
+def total_up(entries: list[dict | None]) -> dict[str, int]:
+    """Several outputs' or forecasts' data points as {type: how many}. A name
+    counts once; of plain counts, the largest one counts (they can't be compared)."""
+    names: dict[str, set[str]] = {}
+    counts: dict[str, int] = {}
+    for entry in entries:
+        for key, value in (entry or {}).items():
+            if key not in LABELS:
                 continue
-            for key, points in declaration.names.items():
-                for name in sorted(points):
-                    if name not in typed:
-                        typed[name] = key
-                        hint, how = suggested[name]
-                        # Keyword rules' "other" only means they didn't recognise it: not a suggestion.
-                        if hint != key and not (how == "rules" and hint == "other"):
-                            disagreements.append({"name": name, "given": LABELS[key], "suggested": LABELS[hint],
-                                                  "how": how, "agent": by_id[current]})
-            untyped += sorted(declaration.untyped)
-            for key, n in declaration.counts.items():
-                counts[key] += n
-            debates += declaration.debates
-            for ref in declaration.uses:
-                used = by_number.get(ref) if isinstance(ref, int) else by_name.get(" ".join(ref.split()).lower())
-                if used is None:
-                    if current == agent.id:
-                        missing.append(str(ref))
-                    continue
-                if used.id not in seen:
-                    seen.add(used.id)
-                    helpers.append(used)
-                    queue.append(used.id)
-        sorted_by: dict[str, int] = {}
-        for name in untyped:
-            if name not in typed:  # a name some agent typed keeps that type
-                typed[name], how = suggested[name]
-                sorted_by[how] = sorted_by.get(how, 0) + 1
-        for key in typed.values():
-            counts[key] += 1
-        result[agent.id] = Breakdown(counts=counts, debates=debates, helpers=helpers, missing=missing,
-                                     sorted_by=sorted_by, disagreements=disagreements)
-    return result
+            if isinstance(value, list):
+                names.setdefault(key, set()).update(str(name).lower() for name in value)
+            elif isinstance(value, int):
+                counts[key] = max(counts.get(key, 0), value)
+    totals = {key: len(names.get(key, ())) + counts.get(key, 0) for key in LABELS}
+    return {key: n for key, n in totals.items() if n}
 
 
-def breakdown(db: Session, agent: Agent) -> Breakdown | None:
-    return breakdowns(db, [agent]).get(agent.id)
+def parts(totals: dict[str, int]) -> list[dict]:
+    """Totals as pie parts (see charts.pie())."""
+    return [{"label": LABELS[key], "count": n, "colour": COLOURS[key]} for key, n in totals.items()]

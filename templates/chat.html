@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "partials/breadcrumbs.html" as nav %}
 {% block title %}Chat{% endblock %}
+{% block order %}30{% endblock %}
 {% block content %}
 {# The seminar chat (Yuri's Knowledge Hub): ask about anything on the
    dashboard. Members only. The form posts with HTMX and adds the question
@@ -11,7 +12,7 @@
       {{ nav.crumbs([("Classes", "/classes"), ("Chat", None)]) }}
       <h1 class="page-title text-3xl font-bold tracking-tight">Chat</h1>
       <p class="text-sm text-base-content/70">Ask about anything on the dashboard: assignments, deadlines, submissions,
-        agents, forecasts, skills, OB/OG. Answers link to where things are.</p>
+        agents' outputs, forecasts, OB/OG. Answers link to where things are.</p>
     </div>
     <form method="post" action="/chat/clear" onsubmit="return confirm('Clear your conversation?')">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -31,10 +32,10 @@
           {% endif %}
           {% include "partials/chat_messages.html" %}
         </ul>
-        <div id="chat-thinking" class="chat-thinking htmx-indicator"><span class="lf-dots"><i></i><i></i><i></i></span> thinking&hellip;</div>
+        <div id="chat-thinking" class="chat-thinking htmx-indicator"><span class="ld-dots"><i></i><i></i><i></i></span> thinking&hellip;</div>
         <div class="flex flex-wrap gap-1.5">
           {% for s in suggestions %}
-          <button type="button" class="btn btn-xs btn-outline" onclick="chatAsk(this.textContent)">{{ s }}</button>
+          <button type="button" class="btn btn-xs btn-outline" data-ask>{{ s }}</button>
           {% endfor %}
         </div>
         <form id="chat-form" class="flex items-end gap-2" hx-post="/chat" hx-target="#chat-log" hx-swap="beforeend"
@@ -51,15 +52,4 @@
     <aside>{% include "partials/chat_budget.html" %}</aside>
   </div>
 </main>
-<script>
-  // Suggestions fill the box and send it; new messages scroll into view.
-  function chatAsk(text) {
-    const form = document.getElementById("chat-form");
-    form.querySelector("textarea").value = text.trim();
-    form.requestSubmit();
-  }
-  function chatBottom() { const log = document.getElementById("chat-log"); log.scrollTop = log.scrollHeight; }
-  document.addEventListener("DOMContentLoaded", chatBottom);
-  document.addEventListener("htmx:afterSettle", chatBottom);
-</script>
 {% endblock %}
