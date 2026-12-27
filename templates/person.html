@@ -24,8 +24,9 @@
   {% endif %}
   {% if monitor.is_forecast %}<span class="fc-label">Forecast</span>{% endif %}
   <span class="mute mon-name">{{ monitor.name }}</span>
-  {% if stored %}<strong><a href="/files/{{ stored.id }}" class="link">{{ stored.filename }}</a></strong>
-  {% else %}<strong class="{{ 'big' if monitor.value | length <= 28 else 'long' }}">{{ monitor.value }}</strong>{% endif %}
+  {% if stored %}<strong><a href="/files/{{ stored.id }}" data-popup="/monitors/{{ monitor.id }}/popup" class="link">{{ stored.filename }}</a></strong>
+  {% else %}<strong class="{{ 'big' if monitor.value | length <= 28 else 'long' }}">{{ monitor.value }}</strong>
+  {% if monitor.value | length > 28 %}<button type="button" class="sublink mon-links justify-self-start" data-popup="/monitors/{{ monitor.id }}/popup">Open</button>{% endif %}{% endif %}
   <span class="mute" title="{{ monitor.updated_at | jst }}">Updated {{ monitor.updated_at | relative }}</span>
   {% if monitor.history %}<span class="mute">{{ monitor.history | length }} week{{ "s" if monitor.history | length > 1 }} of history{{ ", shown on the %s graph" % monitor.company if monitor.is_forecast and monitor.company }}</span>{% endif %}
   {% if own or viewer.is_admin %}

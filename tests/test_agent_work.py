@@ -400,6 +400,29 @@ def test_a_member_orders_and_hides_their_own_monitors(engine, client, taro, hana
     assert "Two" in page_of(hanako, course, taro)
 
 
+def test_outputs_and_monitors_open_in_a_popup(engine, client, taro, hanako, guest, key, course):
+    files = [("files", ("page.html", b"<h1>Hi</h1>", "text/html")), ("files", ("book.xlsx", b"PK", "application/zip")),
+             ("files", ("chart.png", b"\x89PNG", "image/png"))]
+    number = send(client, key, title="With files", files=files, class_id=course).json()["id"]
+    words = send(client, key, title="With words", text="<b>Plain</b>", class_id=course).json()["id"]
+    ids = {f.filename: f.id for f in every(engine, StoredFile)}
+    popup = hanako.get(f"/agent-outputs/{number}/popup?file={ids['chart.png']}").text
+    assert f'src="/files/{ids["page.html"]}/preview"' in popup and "at: 2" in popup and "can't be shown here" in popup
+    assert f'src="/files/{ids["chart.png"]}"' in popup and f'/files/{ids["book.xlsx"]}/preview' not in popup
+    assert "&lt;b&gt;Plain&lt;/b&gt;" in hanako.get(f"/agent-outputs/{words}/popup").text  # never as HTML
+    assert f'data-popup="/agent-outputs/{number}/popup?file={ids["page.html"]}"' in hanako.get(f"/agent-outputs/{number}").text
+    assert guest.get(f"/agent-outputs/{number}/popup").status_code == 403
+    shown = client.put("/api/v2/monitors", data={"name": "Page", "agent": "Earnings reader", "class_id": course},
+                       files={"file": ("live.html", b"<p>1</p>", "text/html")}, headers=key).json()["id"]
+    stored = {f.filename: f.id for f in every(engine, StoredFile)}["live.html"]
+    assert f'data-popup="/monitors/{shown}/popup"' in page_of(hanako, course, taro)
+    assert f"/files/{stored}/preview" in hanako.get(f"/monitors/{shown}/popup").text
+    # Hidden: its popup and its file are only for its member.
+    taro.post(f"/classes/{course}/monitors/arrange", data={"hidden": [shown]})
+    for address in (f"/monitors/{shown}/popup", f"/files/{stored}", f"/files/{stored}/preview"):
+        assert hanako.get(address).status_code == 404 and taro.get(address).status_code == 200
+
+
 # --- Adding by hand -----------------------------------------------------------------
 
 

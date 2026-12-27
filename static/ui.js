@@ -8,7 +8,8 @@
 //   6. The Redang callout.
 //   7. Opening pages: cards swipe, and what's shown while waiting.
 //   8. Signing in.
-//   9. Monitors: folding a long list, and arranging your own.
+//   9. Opening outputs and monitors in a pop-up window.
+//  10. Monitors: folding a long list, and arranging your own.
 // If anything here fails, links, forms and scrolling still work as usual.
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -499,6 +500,41 @@ function settle(main, animate) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 9. An output or a monitor opens in a pop-up over the page (partials/look.html).
+// Its link still works as a link: with Ctrl/Cmd, in a new tab, or if this fails.
+// (Before part 7's click handler, which would open the link as a page.)
+// ---------------------------------------------------------------------------
+document.addEventListener("click", async (event) => {
+  const from = event.target.closest('[data-popup], a[href^="/agent-outputs/"]:not([data-full])');
+  if (!from || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const modal = document.getElementById("modal"), wait = document.createElement("div");
+  wait.className = "modal modal-open";
+  wait.innerHTML = '<div class="modal-box max-w-xs" role="status">Opening&hellip;</div>';
+  wait.addEventListener("click", () => wait.remove()); // changed your mind
+  modal.replaceChildren(wait);
+  try {
+    const reply = await fetch(from.dataset.popup || `${from.getAttribute("href")}/popup`);
+    const text = await reply.text();
+    if (!wait.isConnected) return;
+    if (!reply.ok || reply.redirected) throw new Error(reply.status);
+    modal.innerHTML = text;
+    htmx.process(modal);
+    modal.querySelector("h3").focus({ preventScroll: true });
+    // Closed: back to the link it was opened from.
+    new MutationObserver((_, watch) => {
+      if (modal.children.length) return;
+      watch.disconnect();
+      if (from.isConnected) from.focus({ preventScroll: true });
+    }).observe(modal, { childList: true });
+  } catch (error) {
+    if (!wait.isConnected) return;
+    wait.remove();
+    if (from.href) location.assign(from.href);
+  }
+});
+
 const opening = (() => {
   const SHOW = 300, SLOW = 6000, GIVE_UP = 60000, REFRESH_AFTER = 30000;
   let current = null; // the page being fetched: {url, control, timers}
@@ -699,7 +735,7 @@ document.addEventListener("submit", async (event) => {
 });
 
 // ---------------------------------------------------------------------------
-// 9. Monitors ([data-mons], person.html). A long list is folded. On your own
+// 10. Monitors ([data-mons], person.html). A long list is folded. On your own
 // page, the cog lets you drag the cards, move them with their arrows and hide
 // them; every change is saved at once.
 // ---------------------------------------------------------------------------

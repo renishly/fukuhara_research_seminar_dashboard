@@ -2,11 +2,11 @@
 
 Fukuhara Research Seminar Dashboard, v2. Produced on 2026-12-27.
 
-**203 passed, 0 failed.**
+**204 passed, 0 failed.**
 
 The tests use an in-memory SQLite database, a temporary folder for files, and test values for every secret (`tests/conftest.py`). They never touch `local.db`, `local_files/` or `.env`, and never ask Yahoo Finance or OpenRouter anything.
 
-## `test_agent_work.py` (32 passed)
+## `test_agent_work.py` (33 passed)
 
 What AI agents produced: members' pages, the add form, the upload API and connector, monitors, agent settings, links, and the older connector's keys.
 
@@ -32,6 +32,7 @@ What AI agents produced: members' pages, the add form, the upload API and connec
 - Old and new keys are not mixed up
 - A long list shows the newest first and all on request
 - A member orders and hides their own monitors
+- Outputs and monitors open in a popup
 - Adding each kind by hand
 - A refused form keeps what was typed
 - Only the member adds to their page

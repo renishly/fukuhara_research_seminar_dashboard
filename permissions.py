@@ -250,6 +250,8 @@ def can_download_file(db: Session, viewer: Viewer, stored: StoredFile) -> bool:
 
     monitor = db.exec(select(AgentMonitor).where(AgentMonitor.file_id == stored.id)).first()
     if monitor is not None:
+        if monitor.hidden and viewer.id != monitor.owner_id:
+            return False
         return can_see_agent_work(db, viewer, db.get(Course, monitor.course_id))
 
     return False  # not attached to anything: nobody

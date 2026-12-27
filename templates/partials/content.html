@@ -3,20 +3,22 @@
    Images (PNG, JPEG, GIF, WebP) are also shown. Text is passed through mask(),
    which hides students' names from guests. #}
 {% import "partials/preview.html" as preview %}
-{% macro show(item, files, mask) %}{# files: this item's StoredFiles #}
+{# files: this item's StoredFiles. popup: the address of the pop-up window that
+   shows them (agents' outputs); otherwise each has a Preview button. #}
+{% macro show(item, files, mask, popup="") %}
   {% if item.content_text is not none %}
     <pre class="max-h-96 overflow-auto whitespace-pre-wrap break-words border border-base-content/30 bg-white/70 p-3 text-sm font-sans">{{ mask(item.content_text) }}</pre>
   {% else %}
     {% for f in files %}
     <div class="space-y-1">
     {% if f.content_type in ("image/png", "image/jpeg", "image/gif", "image/webp") %}
-    <a href="/files/{{ f.id }}" target="_blank" class="block w-fit">
+    <a href="/files/{{ f.id }}" {% if popup %}data-popup="{{ popup }}?file={{ f.id }}"{% else %}target="_blank"{% endif %} class="block w-fit">
       <img src="/files/{{ f.id }}" alt="{{ f.filename }}" loading="lazy" class="max-h-64 border border-base-content/40">
     </a>
     {% endif %}
-    <p class="text-sm">&#128206; <a href="/files/{{ f.id }}" class="link break-all">{{ f.filename }}</a>
+    <p class="text-sm">&#128206; <a href="/files/{{ f.id }}" {% if popup %}data-popup="{{ popup }}?file={{ f.id }}"{% endif %} class="link break-all">{{ f.filename }}</a>
       <span class="text-xs text-base-content/60">({{ f.size | human_size }})</span></p>
-    {{ preview.button(f) }}
+    {% if not popup %}{{ preview.button(f) }}{% endif %}
     </div>
     {% endfor %}
   {% endif %}

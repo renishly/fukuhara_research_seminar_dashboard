@@ -18,7 +18,7 @@
   {% call m.card("What it produced") %}
   {% if whole_link %}<p><a class="link break-all" href="{{ whole_link }}" target="_blank" rel="noopener noreferrer nofollow">{{ whole_link }}</a></p>
   {% elif output.content_text %}{{ content.show(output, [], mask) }}{% endif %}
-  {% if files %}{{ content.show({"content_text": none}, files, mask) }}{% endif %}
+  {% if files %}{{ content.show({"content_text": none}, files, mask, "/agent-outputs/%d/popup" % output.id) }}{% endif %}
   {% endcall %}
   {% if output.data_points %}{% call m.card("Where its data came from") %}{{ m.data_pie(data_parts(output.data_points)) }}{% include "partials/data_names.html" %}{% endcall %}{% endif %}
 </main>

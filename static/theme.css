@@ -490,6 +490,20 @@ fieldset:disabled .dropzone {
   animation: pop-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.25) backwards;
 }
 
+/* An output or monitor opened over the page (partials/look.html): as big as fits. */
+.modal-box.look { width: min(72rem, calc(100vw - 2rem)); max-width: none; height: calc(100dvh - 3rem); max-height: none; padding: 1.1rem 1.25rem; overflow: hidden; }
+.look-in { display: flex; flex-direction: column; gap: 0.7rem; height: 100%; }
+.look-head { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }
+.look-head h3 { outline: none; }
+.look-tab { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.look-view { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+.look-frame { position: relative; flex: 1; min-height: 0; border: 1px solid rgb(11 31 58 / 0.4); background: #ffffff; overflow: auto; }
+.look-frame > p { position: absolute; inset: 1rem auto auto 1rem; }
+.look-frame iframe { display: block; width: 100%; height: 100%; }
+.look-frame img { display: block; max-width: 100%; margin: 0 auto; }
+.look-text { flex: 1; min-height: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 0.875rem; line-height: 1.6; padding: 1rem; background: rgb(255 255 255 / 0.7); border: 1px solid rgb(11 31 58 / 0.3); }
+.look-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.3rem 1rem; }
+
 /* Toasts slide in, then fade out before they're removed (after 3 s). */
 .toast .alert {
   animation:

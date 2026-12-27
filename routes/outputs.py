@@ -22,7 +22,7 @@ from routes.common import get_course, not_found
 from security import (KeyEncryptionNotConfigured, Viewer, checked_member, cookie_is_secure, decrypt_api_key, forbidden,
                       new_upload_key, require_member)
 from uploads import MAX_FILES_PER_ITEM, UploadRefused, chosen_files
-from web import BASE_DIR, clean_text, form_error, hx_redirect, render
+from web import BASE_DIR, clean_text, form_error, hx_redirect, jst, render
 
 router = APIRouter()
 
@@ -108,12 +108,45 @@ def get_item(db: Session, viewer: Viewer, model, item_id: int):
 def output_page(request: Request, output_id: int, viewer: Viewer = Depends(require_member),
                 db: Session = Depends(get_session)):
     output, course = get_item(db, viewer, AgentOutput, output_id)
-    person, agent = db.get(User, output.owner_id), db.get(AgentName, output.agent_id)
-    files = db.exec(select(StoredFile).join(Attachment, Attachment.file_id == StoredFile.id)
-                    .where(Attachment.output_id == output.id).order_by(Attachment.position)).all()
+    person, agent, files = db.get(User, output.owner_id), db.get(AgentName, output.agent_id), files_of(db, output)
     return render(request, db, viewer, "agent_output.html", course=course, output=output, person=person, agent=agent,
                   files=files, can_delete=can_delete_agent_work(viewer, output), own=viewer.id == person.id,
                   whole_link=clean_link(output.content_text))
+
+
+def files_of(db: Session, output: AgentOutput) -> list[StoredFile]:
+    return db.exec(select(StoredFile).join(Attachment, Attachment.file_id == StoredFile.id)
+                   .where(Attachment.output_id == output.id).order_by(Attachment.position)).all()
+
+
+def look(request: Request, db: Session, viewer: Viewer, item: AgentOutput | AgentMonitor, title: str, when,
+         text: str | None, files: list[StoredFile], file: int = 0, full: str | None = None):
+    """The popup that shows an output or a monitor over the page. `file`: which of its files to start with."""
+    views = [{"name": "Text", "text": text, "link": clean_link(text)}] if text else []
+    views += [{"name": stored.filename, "file": stored} for stored in files]
+    person, agent = db.get(User, item.owner_id), db.get(AgentName, item.agent_id)
+    return render(request, db, viewer, "partials/look.html", title=title, views=views, full=full,
+                  about=f"{person.full_name} \u00b7 Agent: {agent.name} \u00b7 {jst(when)}",
+                  at=next((n for n, view in enumerate(views) if file and view.get("file") and view["file"].id == file), 0))
+
+
+@router.get("/agent-outputs/{output_id}/popup")
+def output_popup(request: Request, output_id: int, file: int = 0, viewer: Viewer = Depends(require_member),
+                 db: Session = Depends(get_session)):
+    output, _ = get_item(db, viewer, AgentOutput, output_id)
+    return look(request, db, viewer, output, output.title, output.created_at, output.content_text, files_of(db, output),
+                file, full=f"/agent-outputs/{output.id}")
+
+
+@router.get("/monitors/{monitor_id}/popup")
+def monitor_popup(request: Request, monitor_id: int, viewer: Viewer = Depends(require_member),
+                  db: Session = Depends(get_session)):
+    monitor, _ = get_item(db, viewer, AgentMonitor, monitor_id)
+    if monitor.hidden and viewer.id != monitor.owner_id:
+        raise not_found()
+    stored = db.get(StoredFile, monitor.file_id) if monitor.file_id else None
+    return look(request, db, viewer, monitor, monitor.name, monitor.updated_at, None if stored else monitor.value,
+                [stored] if stored else [])
 
 
 @router.get("/forecasts/{forecast_id}")

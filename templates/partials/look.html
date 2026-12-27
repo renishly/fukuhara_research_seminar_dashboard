@@ -1,0 +1,36 @@
+{% extends "partials/modal.html" %}
+{# An output or a monitor, opened over the page: its text and files, one at a
+   time, without downloading anything. Files come from /files/<id>/preview,
+   sealed off from this site (uploads.py). views: [{"name", "text" or "file"}] #}
+{% block size %}look{% endblock %}
+{% block body %}
+<div class="look-in" x-data="{ at: {{ at }} }">
+  <div class="look-head">
+    <div class="min-w-0"><h3 class="text-lg font-bold break-words" tabindex="-1">{{ title }}</h3><p class="mute">{{ about }}{% if full %} &middot; <a class="link" href="{{ full }}" data-full>Open the full page</a>{% endif %}</p></div>
+    <button type="button" class="btn btn-sm btn-ghost" aria-label="Close" @click="$el.closest('.modal').remove()">&#10005;</button>
+  </div>
+  {% if views | length > 1 %}
+  <div class="flex flex-wrap gap-2">{% for v in views %}<button type="button" class="btn btn-xs look-tab" :class="at === {{ loop.index0 }} && 'btn-primary'" :aria-pressed="at === {{ loop.index0 }}" @click="at = {{ loop.index0 }}">{{ v.name }}</button>{% endfor %}</div>
+  {% endif %}
+  {% for v in views %}
+  <template x-if="at === {{ loop.index0 }}">
+    <div class="look-view">
+      {% if v.link %}<p class="look-text"><a class="link break-all" href="{{ v.link }}" target="_blank" rel="noopener noreferrer nofollow">{{ v.link }}</a></p>
+      {% elif v.file is not defined %}<pre class="look-text">{{ v.text }}</pre>
+      {% else %}
+      {% set f = v.file %}{% set kind = "image" if f.content_type in INLINE_TYPES else preview_kind(f) %}
+      {% if kind %}
+      <div class="look-frame" x-data="{ ready: false }">
+        <p class="mute" x-show="!ready">Loading {{ f.filename }}&hellip;</p>
+        {% if kind == "image" %}<img src="/files/{{ f.id }}" alt="{{ f.filename }}" @load="ready = true">
+        {% else %}<iframe src="/files/{{ f.id }}/preview{{ '#view=FitH&navpanes=0' if kind == 'pdf' }}" title="{{ f.filename }}" @load="ready = true"></iframe>{% endif %}
+      </div>
+      {% else %}<p class="look-text">This kind of file can't be shown here. Download it to open it.</p>{% endif %}
+      <p class="look-foot"><span class="mute">{{ f.filename }} ({{ f.size | human_size }}){% if kind == "html" %} &middot; Parts it loads from the internet don't show here.{% endif %}</span>
+        <span class="flex flex-wrap gap-4">{% if kind %}<a class="sublink" href="/files/{{ f.id }}{{ '/preview' if kind != 'image' }}" target="_blank" rel="noopener">Open in a new tab</a>{% endif %}<a class="sublink" href="/files/{{ f.id }}" download="{{ f.filename }}">Download</a></span></p>
+      {% endif %}
+    </div>
+  </template>
+  {% endfor %}
+</div>
+{% endblock %}

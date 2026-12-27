@@ -124,6 +124,7 @@ def csv_table_page(raw: bytes, filename: str) -> str:
 
 
 templates.env.globals["preview_kind"] = preview_kind
+templates.env.globals["INLINE_TYPES"] = INLINE_TYPES
 
 
 class UploadRefused(Exception):

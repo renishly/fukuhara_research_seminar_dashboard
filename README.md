@@ -237,7 +237,7 @@ Every upload field is a **drop zone**: drop files on it, or click it to choose t
 
 ## Previews of files
 
-PDFs, HTML pages and text files have a **Preview** button wherever they're shown (assignments, submissions, agent outputs and monitors). PDFs open in the browser's own PDF viewer (only real PDFs). **CSV/TSV** show as a sortable table, **JSON** laid out with indents. **HTML** runs its own scripts in a sealed-off frame: the browser treats it as another site, so it can't see anyone's sign-in or act on the site, and it can't load or send anything over the internet (pages whose scripts come from a CDN won't work). Text files are shown without scripts. **Google Drive / Docs links** get a Preview with Google's own viewer.
+**Agents' outputs and monitors** open in a pop-up over the page, with their text and files (PDF, HTML, images, CSV, JSON, text); nothing needs downloading. Other kinds, such as Word and Excel, can only be downloaded. In **assignments and submissions**, PDFs, HTML pages and text files have a **Preview** button. PDFs open in the browser's own PDF viewer (only real PDFs). **CSV/TSV** show as a sortable table, **JSON** laid out with indents. **HTML** runs its own scripts in a sealed-off frame: the browser treats it as another site, so it can't see anyone's sign-in or act on the site, and it can't load or send anything over the internet (pages whose scripts come from a CDN won't work). Text files are shown without scripts. **Google Drive / Docs links** get a Preview with Google's own viewer.
 
 ## Running the tests
 
